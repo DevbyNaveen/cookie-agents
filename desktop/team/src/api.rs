@@ -465,6 +465,7 @@ pub async fn call(team: &Arc<Team>, cmd: &str, args: Value) -> Result<Value, Str
         "attach_bytes" => ok(team.attach_bytes(&arg::<String>(a, "agent")?, &arg::<String>(a, "name")?, &arg::<String>(a, "data")?).await?),
         "usage" => ok(team.usage().await),
         "computer_status" => ok(team.computer_status().await),
+        "hosted_usage" => ok(team.hosted_usage().await?),
         "computer_wake" => ok(team.computer_wake().await?),
         "computer_sleep" => ok(team.computer_sleep().await?),
         "computer_move" => ok(team.computer_move(&arg::<String>(a, "market")?).await?),
@@ -487,7 +488,7 @@ pub async fn call(team: &Arc<Team>, cmd: &str, args: Value) -> Result<Value, Str
         "app_connect" => ok(team.app_connect(&arg::<String>(a, "slug")?).await?),
         "app_disconnect" => ok(team.app_disconnect(&arg::<String>(a, "slug")?).await?),
         "dbs" => ok(team.dbs().await?),
-        "db_add" => ok(team.db_add(&arg::<String>(a, "label")?, &arg::<String>(a, "dsn")?).await?),
+        "db_add" => ok(team.db_add(&arg::<String>(a, "label")?, opt::<String>(a, "engine").as_deref().unwrap_or("postgres"), opt::<String>(a, "dsn").as_deref().unwrap_or(""), opt::<Value>(a, "credential")).await?),
         "db_remove" => ok(team.db_remove(&arg::<String>(a, "id")?).await?),
 
         /* each agent in Slack */

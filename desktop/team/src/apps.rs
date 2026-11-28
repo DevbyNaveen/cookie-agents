@@ -354,15 +354,30 @@ impl Team {
         Ok(json!({"signed_in": true, "list": list}))
     }
 
-    /// Connect a database by its address. Enkeon tests it first and refuses one it can't read safely.
-    pub async fn db_add(&self, label: &str, dsn: &str) -> Result<Value, String> {
-        let (label, dsn) = (label.trim(), dsn.trim());
-        if label.is_empty() || dsn.is_empty() {
-            return Err("Give it a name and its connection address.".into());
+    /// Connect a database or file store (PostgreSQL, MySQL, Snowflake, BigQuery, Google Cloud
+    /// Storage, Azure Blob): by its address, or by its fields. Enkeon tests it first and refuses
+    /// one it can't read safely; nothing of it is kept on this computer.
+    pub async fn db_add(&self, label: &str, engine: &str, dsn: &str, credential: Option<Value>) -> Result<Value, String> {
+        let (label, engine, dsn) = (label.trim(), engine.trim(), dsn.trim());
+        if label.is_empty() {
+            return Err("Give it a name.".into());
+        }
+        let by_address = matches!(engine, "" | "postgres" | "mysql");
+        if by_address && dsn.is_empty() {
+            return Err("Give it its connection address.".into());
+        }
+        if !by_address && !credential.as_ref().is_some_and(Value::is_object) {
+            return Err("Fill in its details.".into());
         }
         let p = self.paired().ok_or("Sign in with Enkeon first.")?;
         let (gateway, token) = self.account_token().await.ok_or("signin")?;
-        request(reqwest::Method::POST, format!("{gateway}/v1/projects/{}/db-connections", p.project), Some(&token), Some(json!({"label": label, "dsn": dsn}))).await
+        let mut body = json!({"label": label, "engine": if engine.is_empty() { "postgres" } else { engine }});
+        if by_address {
+            body["dsn"] = json!(dsn);
+        } else {
+            body["credential"] = credential.unwrap_or_default();
+        }
+        request(reqwest::Method::POST, format!("{gateway}/v1/projects/{}/db-connections", p.project), Some(&token), Some(body)).await
     }
 
     pub async fn db_remove(&self, id: &str) -> Result<(), String> {

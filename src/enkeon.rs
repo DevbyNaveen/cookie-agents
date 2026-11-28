@@ -258,6 +258,14 @@ impl Enkeon {
                     ("web_search", Effect::Read),
                     ("connector_actions", Effect::Read),
                     ("connector_call", Effect::Write),
+                    // The company's data, read-only by the gateway's own locks
+                    // (a read-only transaction or role, a SAS or scope that can't
+                    // write): reads, so they run at once, and their answers are
+                    // untrusted like any tool result.
+                    ("describe_database", Effect::Read),
+                    ("query_database", Effect::Read),
+                    ("list_cloud_files", Effect::Read),
+                    ("read_cloud_file", Effect::Read),
                 ] {
                     if present.iter().any(|p| p == name) {
                         server = server.effect(name, effect);

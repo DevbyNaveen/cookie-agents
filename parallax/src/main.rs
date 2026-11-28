@@ -27,6 +27,30 @@ struct App {
     host: Arc<Host>,
     billing: Arc<Billing>,
     token: String,
+    /// `PARALLAX_GATEWAY_SECRET`: set on a host that takes Enkeon's hosted computers.
+    gateway_secret: Option<String>,
+    /// Each hosted owner's allowance this month, as the gateway last said it.
+    allowances: Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+}
+
+/// A vault nobody has used for this long goes to sleep (and off the meter).
+const VAULT_IDLE_SECS: u64 = 10 * 60;
+
+/// Tools that wake nothing and change nothing: they run even when the month's hours are spent.
+const FREE_TOOLS: [&str; 7] = ["parallax_actions", "parallax_worlds", "parallax_vaults", "parallax_vault_sleep", "parallax_vault_discard", "parallax_timeline", "parallax_waiting"];
+
+fn gateway_caller(app: &App, headers: &HeaderMap, method: &str, path: &str, body: &[u8]) -> Option<Result<parallax::cloud::gateway::Caller, String>> {
+    let header = |h: &str| headers.get(h).and_then(|v| v.to_str().ok()).map(str::to_string);
+    parallax::cloud::gateway::verify(app.gateway_secret.as_deref(), header, method, path, body, parallax::util::now())
+}
+
+/// Seconds a hosted owner's computers ran this month.
+fn used_this_month(app: &App, owner: &str) -> u64 {
+    app.billing.seconds(owner, &parallax::cloud::billing::month_of(parallax::util::now()))
+}
+
+fn rpc_error(status: StatusCode, id: Option<&Value>, message: String) -> Response {
+    (status, Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message}}))).into_response()
 }
 
 /// This machine's own token (made once, kept in the home, 0600): whoever holds it is the person.
@@ -68,7 +92,29 @@ fn link_name(owner: &str, name: &str) -> String {
     if owner == "*" { name.to_string() } else { format!("{owner}-{name}") }
 }
 
-async fn mcp(State(app): State<App>, headers: HeaderMap, Json(msg): Json<Value>) -> Response {
+async fn mcp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
+    // Enkeon's gateway, for a hosted owner: signed, and held to the plan's hours.
+    if let Some(caller) = gateway_caller(&app, &headers, "POST", "/mcp", &body) {
+        let caller = match caller {
+            Ok(c) => c,
+            Err(e) => return (StatusCode::UNAUTHORIZED, Json(json!({"error": e}))).into_response(),
+        };
+        let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+            return rpc_error(StatusCode::BAD_REQUEST, None, "Not JSON-RPC.".into());
+        };
+        app.allowances.lock().unwrap().insert(caller.owner.clone(), caller.hours);
+        let tool = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+        if msg["method"] == "tools/call" && !FREE_TOOLS.contains(&tool) && used_this_month(&app, &caller.owner) >= caller.hours * 3_600 {
+            return rpc_error(StatusCode::PAYMENT_REQUIRED, msg.get("id"), format!("This month's {} computer-hours are used. More hours come with a bigger plan, or next month.", caller.hours));
+        }
+        return match parallax::mcp::handle(&app.px, &msg, &caller.owner).await {
+            Some(a) => Json(a).into_response(),
+            None => StatusCode::ACCEPTED.into_response(),
+        };
+    }
+    let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+        return rpc_error(StatusCode::BAD_REQUEST, None, "Not JSON-RPC.".into());
+    };
     let Some(owner) = who(&app, &headers) else { return denied() };
     if owner != "*" && msg.pointer("/params/name").and_then(Value::as_str) == Some("parallax_open") {
         if let Some(acct) = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).and_then(|t| app.billing.account_for(t)) {
@@ -127,6 +173,24 @@ async fn link_agreed(State(app): State<App>, headers: HeaderMap, Path(name): Pat
     answer(app.host.agreed(&link_name(&owner, &name), &files, &removed).map(|_| json!({"ok": true})))
 }
 
+/// `GET /usage`, for the gateway: a hosted owner's month so far.
+async fn usage(State(app): State<App>, headers: HeaderMap) -> Response {
+    let caller = match gateway_caller(&app, &headers, "GET", "/usage", b"") {
+        Some(Ok(c)) => c,
+        Some(Err(e)) => return (StatusCode::UNAUTHORIZED, Json(json!({"error": e}))).into_response(),
+        None => return denied(),
+    };
+    let seconds = used_this_month(&app, &caller.owner);
+    let vaults = parallax::vaults::list(&app.px.home, &caller.owner).await;
+    Json(json!({
+        "month": parallax::cloud::billing::month_of(parallax::util::now()),
+        "hours_used": (seconds as f64 / 36.0).round() / 100.0,
+        "hours_allowed": caller.hours,
+        "vaults": vaults,
+    }))
+    .into_response()
+}
+
 async fn status(State(app): State<App>, headers: HeaderMap) -> Response {
     if who(&app, &headers).as_deref() != Some("*") {
         return denied();
@@ -162,15 +226,37 @@ async fn by_host(req: axum::extract::Request) -> Response {
 }
 
 async fn serve(px: Arc<Parallax>, port: u16) -> Result<(), String> {
-    let app = App { host: Arc::new(Host::new(&px.home)), billing: Arc::new(Billing::new(&px.home)), token: own_token(&px)?, px: px.clone() };
-    // Every minute: idle worlds sleep; awake hosted worlds are metered.
-    let (p2, b2) = (px.clone(), app.billing.clone());
+    let gateway_secret = std::env::var("PARALLAX_GATEWAY_SECRET").ok().map(|s| s.trim().to_string()).filter(|s| s.len() >= 32);
+    let app = App {
+        host: Arc::new(Host::new(&px.home)),
+        billing: Arc::new(Billing::new(&px.home)),
+        token: own_token(&px)?,
+        px: px.clone(),
+        gateway_secret,
+        allowances: Arc::default(),
+    };
+    // Every minute: idle worlds and vaults sleep; what is awake is metered.
+    // Accounts are metered by world; Enkeon's hosted owners by computer (a
+    // vault is the machine that costs; a world is files). An owner past the
+    // month's hours has its vaults put to sleep as soon as no call is using them.
+    let (p2, b2, a2) = (px.clone(), app.billing.clone(), app.allowances.clone());
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             p2.sleep_idle().await;
-            for w in p2.worlds.list().into_iter().filter(|w| w.state == "awake" && !matches!(w.owner.as_str(), "local" | "link" | "mcp" | "")) {
+            parallax::vaults::sleep_quiet(&p2.home, VAULT_IDLE_SECS, None).await;
+            for w in p2.worlds.list().into_iter().filter(|w| w.state == "awake" && !matches!(w.owner.as_str(), "local" | "link" | "mcp" | "") && !parallax::cloud::gateway::valid_owner(&w.owner)) {
                 let _ = b2.add(&w.owner, &w.id, 60);
+            }
+            for (owner, name) in parallax::vaults::awake().await {
+                if parallax::cloud::gateway::valid_owner(&owner) {
+                    let _ = b2.add(&owner, &format!("vault:{name}"), 60);
+                }
+            }
+            let month = parallax::cloud::billing::month_of(parallax::util::now());
+            let over: Vec<String> = a2.lock().unwrap().iter().filter(|(o, h)| b2.seconds(o, &month) >= **h * 3_600).map(|(o, _)| o.clone()).collect();
+            for owner in over {
+                parallax::vaults::sleep_quiet(&p2.home, u64::MAX, Some(&owner)).await;
             }
         }
     });
@@ -181,6 +267,7 @@ async fn serve(px: Arc<Parallax>, port: u16) -> Result<(), String> {
         .route("/link/{name}/changes", get(link_changes))
         .route("/link/{name}/agreed", post(link_agreed))
         .route("/status", get(status))
+        .route("/usage", get(usage))
         .fallback(by_host)
         .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024))
         .with_state(app);

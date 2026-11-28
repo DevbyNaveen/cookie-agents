@@ -411,7 +411,7 @@ impl Policy {
                 reason: format!("`{}` sends, deletes or pays, which always needs a person.", spec.name),
                 from_data,
             },
-            Effect::Write if self.contained.iter().any(|t| *t == spec.name) => Decision::Allow,
+            Effect::Write if self.contained.contains(&spec.name) => Decision::Allow,
             Effect::Write if provenance.untrusted_seen() => Decision::Ask {
                 preview,
                 reason: format!("`{}` changes something after reading content the person didn't write.", spec.name),

@@ -416,6 +416,8 @@ dialog.sheet::backdrop { background: rgb(0 0 0 / .5); backdrop-filter: blur(2px)
 .conn-acts { display: flex; align-items: center; gap: 8px; }
 .mcp-sheet .text-in { width: 100%; margin-top: 10px; }
 .mcp-sheet .form-end { margin-top: 16px; }
+.mcp-sheet .key-paste { resize: vertical; min-height: 84px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.4; }
+.mcp-sheet .key-paste + .btn { margin-top: 8px; }
 .app .row-text span { font-size: 14.5px; }
 .btn.quiet:disabled { color: var(--text-3); background: var(--raise); cursor: default; }
 @media (max-width: 900px) { .app-grid { grid-template-columns: 1fr; } .settings[open] { grid-template-columns: 1fr; } .set-nav { flex-direction: row; overflow-x: auto; } }

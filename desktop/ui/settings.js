@@ -351,7 +351,20 @@ const SETTINGS = {
       if (pc.market === "on-demand") comp.append(setRow("At full price for now", "AWS had no Spot room, so it moved to full price (about $0.15 an hour while awake) with all its worlds. Move it back when you like: it takes about five minutes.",
         button("Back to Spot", "quiet small", async (e) => { e.target.disabled = true; e.target.textContent = "Moving…"; try { await call("computer_move", { market: "spot" }); toast("Back on Spot", "Same disk, same worlds; about $0.02 an hour while awake.", "good"); } catch (err) { toast("Couldn't move it", String(err), "error"); } openSettings("usage"); })));
       if (pc.error) comp.append(el("p", "error-line", pc.error));
-    } else comp.append(setRow("Not set up", "A machine in the cloud where agents work with the Mac closed. It wakes when they need it and sleeps after 15 idle minutes.", null));
+    } else {
+      // Signed in with Enkeon: computers Enkeon hosts, on the plan's hours.
+      const hosted = await call("hosted_usage").catch(() => null);
+      if (hosted && hosted.hours_allowed != null) {
+        const used = Number(hosted.hours_used || 0), allowed = Number(hosted.hours_allowed || 0);
+        const awake = (hosted.vaults || []).filter((v) => v.state === "awake").length;
+        const head = el("div", "row"); const ht = el("div", "row-text");
+        ht.append(el("span", null, "Computers Enkeon hosts"), el("small", null, "Each agent's own Linux machine, kept between jobs. Asleep costs nothing."));
+        head.append(ht, el("span", "status-pill" + (awake ? " ok" : ""), awake ? `${awake} awake` : "Asleep"));
+        comp.append(head,
+          setRow("This month", `${used.toFixed(1)} of ${allowed} hours on your plan${used >= allowed ? " · used up: agents can't wake one until next month or a bigger plan" : ""}`, null),
+          setRow("Sleeps by itself", "After 10 minutes with nothing to do, and never in the middle of a command.", null));
+      } else comp.append(setRow("Not set up", "A machine in the cloud where agents work with the Mac closed. Sign in with Enkeon for one Enkeon hosts (hours come with your plan), or set up your own.", null));
+    }
     comp.append(setRow("Worlds on this Mac", `${u.worlds_here || 0} · free: they run on your own computer`, null));
 
     const out = [el("h2", null, "Usage"), el("p", "set-note use-month", `${month}. From the record: each job's tokens at its model's price.`), tiles,
@@ -788,7 +801,10 @@ function renderConnectList(list, pill) {
     if (data.telegram && match("Telegram")) items.push(row(logoTile("telegram", "Telegram"), "Telegram", "Your bot is on", button("Manage", "quiet small", () => { d.close(); openSettings("channels"); })));
     if (opOn && match("1Password", "passwords")) items.push(row(logoTile("1password", "1Password"), "1Password", `${data.op.allowed.length} vault${data.op.allowed.length === 1 ? "" : "s"} for agents · they never see a password`, button("Manage", "quiet small", () => openOnePassword())));
     for (const a of linked) if (match(a.name, a.what)) items.push(row(appTile(a), a.name, a.synced ? `${Number(a.synced).toLocaleString()} synced · through Enkeon` : "Connected through Enkeon", disconnectBtn(a)));
-    for (const c of dbList) if (match(c.label || "Database", "database")) items.push(row(logoTile("postgres", "PostgreSQL"), c.label || "Database", "Database · agents read it, never write", button("Remove", "quiet small", async () => { try { await call("db_remove", { id: c.id }); } catch (e) { toast("Couldn't remove it", String(e), "error"); } refreshConnect(); })));
+    for (const c of dbList) {
+      const eng = DATA_ENGINES.find((e) => e.key === (c.engine || "postgres")) || DATA_ENGINES[0];
+      if (match(c.label || eng.name, `database storage ${eng.name}`)) items.push(row(logoTile(eng.key, eng.name), c.label || eng.name, `${eng.name} · ${eng.files ? "agents read its files, never change them" : "agents read it, never write"}`, button("Remove", "quiet small", async () => { try { await call("db_remove", { id: c.id }); } catch (e) { toast("Couldn't remove it", String(e), "error"); } refreshConnect(); })));
+    }
     for (const m of data.mcps.filter((m) => m.on)) if (match(m.name)) items.push(row(logoTile("mcp", m.name), m.name, `MCP · ${m.tools.length} tool${m.tools.length === 1 ? "" : "s"}`, el("span", "conn-dot", "On")));
     if (!items.length && filter === "Connected") sections.push(el("p", "set-note", q ? "Nothing connected matches." : "Nothing connected yet."));
     section("Connected", items);
@@ -819,11 +835,12 @@ function renderConnectList(list, pill) {
   }
 
   // Databases agents may read.
-  if (want("Databases") && match("PostgreSQL", "database postgres sql")) {
+  if (want("Databases")) {
     const signedIn = !!data.dbs?.signed_in;
-    section("Databases", [row(logoTile("postgres", "PostgreSQL"), "PostgreSQL", signedIn ? "Agents ask it questions. Read-only, and tested before it is saved." : "Sign in with Enkeon to connect a database",
-      button("Add", "quiet small", () => addDatabase()))],
-      el("p", "set-note", "Enkeon keeps the address encrypted and runs every query read-only with a time and size limit. Private-network addresses are refused."));
+    const rows = DATA_ENGINES.filter((e) => match(e.name, `database storage sql cloud ${e.key} ${e.what}`)).map((e) =>
+      row(logoTile(e.key, e.name), e.name, signedIn ? e.what : "Sign in with Enkeon to connect it", button("Add", "quiet small", () => addDatabase(e.key))));
+    if (rows.length) section("Databases", rows,
+      el("p", "set-note", "Enkeon keeps what you enter encrypted, tests it before saving, and reads with locks that can't write: a read-only transaction or role, a byte cap, a read-only scope or token. Private-network addresses are refused."));
   }
 
   if (want("Channels")) section("Channels", APPS.filter((a) => a[2] === "Channels" && match(a[0], a[1])).map(([name, what, , key, kind]) =>
@@ -939,19 +956,67 @@ async function openOnePassword() {
   paint(false);
 }
 
-/** Connect a database: Enkeon tests it, then keeps its address encrypted. */
-function addDatabase() {
+/** The data Enkeon connects, read-only. `fields`: [name, placeholder, secret?, optional?]. */
+const DATA_ENGINES = [
+  { key: "postgres", name: "PostgreSQL", what: "Agents ask it questions. Read-only, tested before it is saved.", dsn: "postgres://user:password@host:5432/database",
+    how: "Make a user that can only SELECT. Neon, Supabase, RDS and Azure all work; TLS is required." },
+  { key: "mysql", name: "MySQL", what: "MySQL or MariaDB: every query in a read-only transaction.", dsn: "mysql://user:password@host:3306/database",
+    how: "Make a user with only SELECT (GRANT SELECT ON db.* TO 'reader'@'%'). RDS, Aurora, Cloud SQL, Azure and PlanetScale work; TLS is required." },
+  { key: "snowflake", name: "Snowflake", what: "Your warehouse: one read per call, on the role you choose.",
+    fields: [["account", "Account identifier, like myorg-myaccount"], ["token", "Programmatic access token", true], ["warehouse", "Warehouse, like COMPUTE_WH"], ["database", "Database"], ["schema", "Schema (optional)", false, true], ["role", "Role (optional; a read-only one is best)", false, true]],
+    how: "Snowsight → your name → Settings → Authentication → Generate a programmatic access token, on a role that can only SELECT. Snowflake requires a network policy that allows Enkeon's address for tokens." },
+  { key: "bigquery", name: "BigQuery", what: "Google's warehouse: every query capped in the bytes it may scan.",
+    fields: [["key", "Service-account key file (JSON)", false, false, "file"], ["project", "Project id (optional: the key's own)", false, true], ["location", "Location, like EU or US (optional)", false, true], ["max_gb", "Most GB one query may scan (default 10)", false, true]],
+    how: "Google Cloud → IAM → Service accounts → make one with BigQuery Data Viewer and BigQuery Job User only → Keys → Add key → JSON." },
+  { key: "gcs", name: "Google Cloud Storage", files: true, what: "A bucket's files: CSVs, exports, logs. Read with a scope that can't write.",
+    fields: [["bucket", "Bucket name"], ["key", "Service-account key file (JSON)", false, false, "file"]],
+    how: "Make a service account with Storage Object Viewer on the bucket only, and download its JSON key." },
+  { key: "azure_blob", name: "Azure Blob Storage", files: true, what: "A container's files, read with a SAS that can only read and list.",
+    fields: [["account", "Storage account name"], ["container", "Container"], ["sas", "SAS token (Read and List only)", true]],
+    how: "Azure Portal → the container → Shared access tokens → tick only Read and List → set an end date → Generate. Any other permission is refused." },
+];
+
+/** Connect a database or file store: Enkeon tests it, then keeps it encrypted. */
+function addDatabase(engine = "postgres") {
+  const eng = DATA_ENGINES.find((e) => e.key === engine) || DATA_ENGINES[0];
   const d = el("dialog", "sheet secret-sheet mcp-sheet");
-  const label = input("", "Name, like Orders or Analytics");
-  const dsn = input("", "postgres://user:password@host:5432/database"); dsn.type = "password";
+  const label = input("", eng.files ? "Name, like Exports or Logs" : "Name, like Orders or Analytics");
+  const inputs = {};
+  const parts = [];
+  if (eng.dsn) {
+    inputs.dsn = input("", eng.dsn); inputs.dsn.type = "password"; parts.push(inputs.dsn);
+  }
+  for (const [name, placeholder, secret, , kind] of eng.fields || []) {
+    if (kind === "file") {
+      const area = el("textarea", "text-in key-paste"); area.placeholder = `${placeholder}: paste it, or choose the file`; area.rows = 4; area.spellcheck = false;
+      const pick = el("input"); pick.type = "file"; pick.accept = ".json,application/json"; pick.hidden = true;
+      pick.addEventListener("change", async () => { const f = pick.files?.[0]; if (f) area.value = await f.text(); });
+      inputs[name] = area;
+      parts.push(area, button("Choose the key file…", "quiet small", () => pick.click()), pick);
+    } else {
+      const i = input("", placeholder); if (secret) i.type = "password"; inputs[name] = i; parts.push(i);
+    }
+  }
   const err = el("p", "error-line"); err.hidden = true;
   const end = el("div", "form-end");
   const go = button("Connect", "primary small", async () => {
     err.hidden = true; go.disabled = true; go.textContent = "Testing…";
+    const args = { label: label.value, engine: eng.key };
+    if (eng.dsn) args.dsn = inputs.dsn.value;
+    else {
+      const credential = {};
+      for (const [name, , , optional] of eng.fields) {
+        const v = inputs[name].value.trim();
+        if (!v && !optional) { err.textContent = "Fill in every field that isn't marked optional."; err.hidden = false; go.disabled = false; go.textContent = "Connect"; return; }
+        if (v) credential[name] = v;
+      }
+      if (credential.max_gb) { credential.max_bytes_billed = Math.round(Number(credential.max_gb) * 1024 ** 3); delete credential.max_gb; }
+      args.credential = credential;
+    }
     try {
-      await call("db_add", { label: label.value, dsn: dsn.value });
+      await call("db_add", args);
       d.close();
-      toast(`${label.value.trim()} is connected`, "Agents with Apps on can read it. They can't change it.", "good");
+      toast(`${label.value.trim()} is connected`, eng.files ? "Agents with Apps on can read its files. They can't change them." : "Agents with Apps on can read it. They can't change it.", "good");
       connectState.filter = "Connected"; refreshConnect();
     } catch (e) {
       err.textContent = String(e) === "signin" ? "Sign in to Enkeon again, then add it." : String(e); err.hidden = false;
@@ -959,7 +1024,7 @@ function addDatabase() {
     }
   });
   end.append(button("Cancel", "quiet small", () => d.close()), go);
-  d.append(el("h2", null, "Connect a database"), el("p", "set-note", "A read-only user is best. The address goes straight to Enkeon over TLS and is never kept on this computer."), label, dsn, err, end);
+  d.append(el("h2", null, `Connect ${eng.name}`), el("p", "set-note", `${eng.how} What you enter goes straight to Enkeon over TLS and is never kept on this computer.`), label, ...parts, err, end);
   d.addEventListener("close", () => d.remove());
   document.body.append(d); d.showModal(); label.focus();
 }

@@ -71,6 +71,50 @@ async fn tap_up(n: &VaultNet) -> Result<(), String> {
     Ok(())
 }
 
+/// When each running vault was last used (epoch seconds), so an idle one can sleep.
+fn used() -> &'static Mutex<HashMap<String, u64>> {
+    static U: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    U.get_or_init(Default::default)
+}
+
+fn touch(k: &str) {
+    used().lock().unwrap().insert(k.to_string(), crate::util::now());
+}
+
+/// The running vaults, as `(owner, name)`.
+pub async fn awake() -> Vec<(String, String)> {
+    running().lock().await.keys().filter_map(|k| k.split_once('/')).map(|(o, n)| (o.to_string(), n.to_string())).collect()
+}
+
+/// Sleep the vaults nobody has used for `idle_secs` (and that no call is
+/// using now), or, with `owner`, every idle-or-not vault of that owner that
+/// no call is using. A command still running keeps its vault awake.
+pub async fn sleep_quiet(home: &Path, idle_secs: u64, owner: Option<&str>) -> Vec<String> {
+    let now = crate::util::now();
+    let quiet: Vec<String> = {
+        let run = running().lock().await;
+        let seen = used().lock().unwrap();
+        run.iter()
+            .filter(|(k, v)| {
+                let idle = now.saturating_sub(seen.get(*k).copied().unwrap_or(0)) >= idle_secs;
+                let mine = owner.is_some_and(|o| k.split_once('/').is_some_and(|(ko, _)| ko == owner_dir(o)));
+                Arc::strong_count(v) == 1 && (idle || mine)
+            })
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    let mut slept = Vec::new();
+    for k in quiet {
+        if let Some((o, n)) = k.split_once('/') {
+            if sleep(home, o, n).await.is_ok() {
+                used().lock().unwrap().remove(&k);
+                slept.push(k.clone());
+            }
+        }
+    }
+    slept
+}
+
 /// One open at a time per vault, so two calls never boot it twice.
 fn opening() -> &'static Mutex<std::collections::HashSet<String>> {
     static O: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
@@ -137,6 +181,7 @@ pub async fn open(home: &Path, owner: &str, name: &str, network: Option<bool>) -
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
+    touch(&k);
     if running().lock().await.contains_key(&k) {
         return Ok(json!({"vault": name, "state": "awake"}));
     }
@@ -208,7 +253,11 @@ pub async fn run(home: &Path, owner: &str, name: &str, command: &str, timeout: u
         open(home, owner, &name, None).await?;
     }
     let v = running().lock().await.get(&k).cloned().ok_or("The vault isn't open.")?;
-    let (code, output) = v.exec(command, timeout.clamp(1, 600)).await?;
+    touch(&k);
+    let r = v.exec(command, timeout.clamp(1, 600)).await;
+    // Used until the command ends: a long one is not idle.
+    touch(&k);
+    let (code, output) = r?;
     let output = if output.len() > 16_000 { format!("{}…", &output[..output.char_indices().nth(16_000).map(|(i, _)| i).unwrap_or(output.len())]) } else { output };
     Ok(json!({"code": code, "output": output}))
 }

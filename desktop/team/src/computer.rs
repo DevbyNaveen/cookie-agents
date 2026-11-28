@@ -215,12 +215,15 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
     for spec in parallax::mcp::tools() {
         let name = spec["name"].as_str().unwrap_or_default().to_string();
         // Vaults need Linux with KVM. A team that runs on such a host (the cloud runner, beside its
-        // worlds) runs them itself; otherwise they run on the person's cloud computer, if set up.
+        // worlds) runs them itself; otherwise they run on the person's own cloud computer, if set
+        // up, or else on a computer Enkeon hosts, when Cookie is signed in with Enkeon.
         if name.starts_with("parallax_vault") {
             if parallax::sizes::vault_available().is_ok() {
                 out.push(local_vault_tool(team, agent, &spec));
             } else if team.computer().is_some() {
                 out.push(vault_tool(team, agent, &spec));
+            } else if team.hosted_computers().is_some() {
+                out.push(crate::hosted::vault_tool(team, agent, &spec));
             }
             continue;
         }
