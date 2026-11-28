@@ -22,8 +22,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{util, Team};
 
-/// A vault command may run ten minutes; the call waits a little longer.
-const CALL_TIMEOUT_SECS: u64 = 11 * 60;
+/// How long one call may take: the host is behind a CDN that waits 60 seconds for an answer.
+const CALL_TIMEOUT_SECS: u64 = 70;
+/// The longest one command may run there; a longer job runs in the background and is checked on.
+pub(crate) const MOST_COMMAND_SECS: u64 = 50;
 
 fn http() -> &'static reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
@@ -112,7 +114,8 @@ pub(crate) fn vault_tool(team: &Arc<Team>, agent: &str, spec: &Value) -> Arc<dyn
     let (t, a, n) = (Arc::downgrade(team), agent.to_string(), name.clone());
     let about = format!(
         "{} It runs on a computer Enkeon hosts for you: you are root in it, can install anything, and it keeps its disk between jobs. \
-         It counts against the person's monthly computer-hours while awake, and sleeps by itself when idle; put it to sleep when you're done.",
+         It counts against the person's monthly computer-hours while awake, and sleeps by itself when idle; put it to sleep when you're done. \
+         One command may run at most 50 seconds: start a longer job in the background (`nohup make > build.log 2>&1 &`) and check its log.",
         spec["description"].as_str().unwrap_or("")
     );
     Arc::new(tool(&name, &about, spec["inputSchema"].clone(), effect, move |mut args: Value| {
@@ -121,6 +124,9 @@ pub(crate) fn vault_tool(team: &Arc<Team>, agent: &str, spec: &Value) -> Arc<dyn
             let team = t.upgrade().ok_or("Cookie is closing.")?;
             if let Some(v) = args["name"].as_str().map(str::to_string) {
                 args["name"] = json!(host_name(&a, &v));
+            }
+            if n == "parallax_vault_run" {
+                args["timeout"] = json!(args["timeout"].as_u64().unwrap_or(MOST_COMMAND_SECS).clamp(1, MOST_COMMAND_SECS));
             }
             let r = team.hosted_px(&n, &args).await?;
             let r = if n == "parallax_vaults" { own_vaults(&a, &r) } else { r };
@@ -194,5 +200,8 @@ mod tests {
         assert_eq!(auth, "Bearer tr_sk_personal");
         assert_eq!(body["params"]["arguments"]["name"], host_name("anna", "sheets"));
         assert_eq!(team.hosted_usage().await.unwrap()["hours_allowed"], 40);
+        let run = parallax::mcp::tools().into_iter().find(|t| t["name"] == "parallax_vault_run").unwrap();
+        vault_tool(&team, "anna", &run).call(json!({"name": "sheets", "command": "make", "timeout": 600})).await.unwrap();
+        assert_eq!(seen.lock().unwrap()[1].1["params"]["arguments"]["timeout"], MOST_COMMAND_SECS, "a command fits the CDN's 60 seconds");
     }
 }

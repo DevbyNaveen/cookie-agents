@@ -276,7 +276,7 @@ pub async fn look(home: &Path, owner: &str, name: &str, app: Option<&str>) -> Re
 
 pub async fn act(home: &Path, owner: &str, name: &str, app: Option<&str>, steps: &Value) -> Result<Value, String> {
     let app = app.map(|a| format!(" --app {}", sh_quote(a))).unwrap_or_default();
-    run(home, owner, name, &format!("hands act{app} --steps {}", sh_quote(&steps.to_string())), 60).await
+    run(home, owner, name, &format!("hands act{app} --steps {}", sh_quote(&steps.to_string())), 50).await
 }
 
 /// Take a vault out of the running set and wait until no call is using it.
