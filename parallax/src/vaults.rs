@@ -188,9 +188,25 @@ pub async fn open(home: &Path, owner: &str, name: &str, network: Option<bool>) -
     if !opening().lock().unwrap().insert(k.clone()) {
         return Err("That vault is opening already; try again in a moment.".into());
     }
-    let r = open_inner(home, owner, &name, &k, network).await;
-    opening().lock().unwrap().remove(&k);
-    r
+    // Its own task: a caller that goes away (a proxy's timeout) can't stop a boot halfway, and
+    // the vault is never left marked as opening.
+    let (home2, owner2, name2, k2) = (home.to_path_buf(), owner.to_string(), name.clone(), k.clone());
+    let boot = tokio::spawn(async move {
+        let r = open_inner(&home2, &owner2, &name2, &k2, network).await;
+        opening().lock().unwrap().remove(&k2);
+        r
+    });
+    match tokio::time::timeout(std::time::Duration::from_secs(open_wait_secs()), boot).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => Err(format!("The vault's start broke off: {e}")),
+        Err(_) => Ok(json!({"vault": name, "state": "opening", "note": "Its first start copies its disk and takes a little longer. Use it again in a moment."})),
+    }
+}
+
+/// How long `open` waits for a boot before answering "opening" (`PARALLAX_OPEN_WAIT_SECS`):
+/// a host behind a proxy with a short timeout answers before the proxy gives up.
+fn open_wait_secs() -> u64 {
+    std::env::var("PARALLAX_OPEN_WAIT_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(600)
 }
 
 async fn open_inner(home: &Path, owner: &str, name: &str, k: &str, network: Option<bool>) -> Result<Value, String> {
@@ -252,7 +268,7 @@ pub async fn run(home: &Path, owner: &str, name: &str, command: &str, timeout: u
     if !running().lock().await.contains_key(&k) {
         open(home, owner, &name, None).await?;
     }
-    let v = running().lock().await.get(&k).cloned().ok_or("The vault isn't open.")?;
+    let v = running().lock().await.get(&k).cloned().ok_or("The vault is still starting (its first start copies its disk); use it again in a moment.")?;
     touch(&k);
     let r = v.exec(command, timeout.clamp(1, 600)).await;
     // Used until the command ends: a long one is not idle.
