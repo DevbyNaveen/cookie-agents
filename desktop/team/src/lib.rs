@@ -236,6 +236,11 @@ impl Team {
         std::fs::create_dir_all(paths.agents_dir()).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(paths.handovers()).map_err(|e| e.to_string())?;
         let keys = keys::Keys::new(&paths.root);
+        match keys.seal_unsealed() {
+            Ok(0) => {}
+            Ok(n) => eprintln!("cookie: sealed {n} key(s) that were saved before this host could seal them"),
+            Err(e) => eprintln!("cookie: couldn't seal saved keys: {e}"),
+        }
         keys.load_into_env();
         let mut agents: Vec<AgentRecord> = util::read_json(&paths.roster());
         // Test copies live only while a test runs; one left by a quit mid-test is swept away.

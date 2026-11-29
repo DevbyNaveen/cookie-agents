@@ -112,6 +112,31 @@ impl Keys {
         }
     }
 
+    /// Seal values saved before this host had its key (or while it couldn't read it), so
+    /// nothing stays readable on disk. Runs when the team opens; a no-op on a Mac (the
+    /// Keychain) and on a host without `COOKIE_SECRETS_KEY`.
+    pub fn seal_unsealed(&self) -> Result<usize, String> {
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            Ok(0)
+        }
+        #[cfg(any(not(target_os = "macos"), test))]
+        {
+            let Some(key) = sealed::host_key() else { return Ok(0) };
+            let mut map: std::collections::BTreeMap<String, String> = crate::util::read_json(&self.file);
+            let n = sealed::seal_plain_with(&key, &mut map)?;
+            if n > 0 {
+                crate::util::write_json(&self.file, &map)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+            Ok(n)
+        }
+    }
+
     /// Put every saved model and search key into this process's environment,
     /// unless the environment already has one (a key you exported wins).
     pub fn load_into_env(&self) {
@@ -177,6 +202,22 @@ pub(crate) mod sealed {
         Ok(format!("{PREFIX}{}", base64::engine::general_purpose::STANDARD.encode(out)))
     }
 
+    /// Seal every value in `map` that is still plain, with `key`. How many were.
+    pub(super) fn seal_plain_with(key: &LessSafeKey, map: &mut std::collections::BTreeMap<String, String>) -> Result<usize, String> {
+        let mut n = 0;
+        for v in map.values_mut() {
+            if !v.starts_with(PREFIX) {
+                *v = seal_with(Some(key), v)?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    pub(super) fn host_key() -> Option<LessSafeKey> {
+        key()
+    }
+
     /// The value as it was given; `None` for a sealed value without the key
     /// that sealed it (never the sealed text passed off as a key).
     pub fn open(stored: &str) -> Option<String> {
@@ -212,6 +253,18 @@ pub(crate) mod sealed {
             assert_eq!(open_with(Some(&k(8)), &stored), None, "another key opens nothing");
             assert_eq!(open_with(None, &stored), None, "no key: no value, not the sealed text");
             assert_ne!(seal_with(Some(&k(7)), "x").unwrap(), seal_with(Some(&k(7)), "x").unwrap(), "a fresh nonce each time");
+        }
+
+        #[test]
+        fn plain_values_saved_earlier_are_sealed_and_still_read() {
+            let mut map = std::collections::BTreeMap::new();
+            map.insert("anthropic".to_string(), "sk-ant-plain".to_string());
+            map.insert("exa".to_string(), seal_with(Some(&k(3)), "exa-key").unwrap());
+            assert_eq!(seal_plain_with(&k(3), &mut map).unwrap(), 1, "only the plain one");
+            assert!(map.values().all(|v| v.starts_with(PREFIX) && !v.contains("sk-ant")));
+            assert_eq!(open_with(Some(&k(3)), &map["anthropic"]).as_deref(), Some("sk-ant-plain"));
+            assert_eq!(open_with(Some(&k(3)), &map["exa"]).as_deref(), Some("exa-key"));
+            assert_eq!(seal_plain_with(&k(3), &mut map).unwrap(), 0, "a second pass changes nothing");
         }
 
         #[test]
