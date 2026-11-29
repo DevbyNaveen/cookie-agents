@@ -35,16 +35,23 @@ impl Team {
             let deck: Value = serde_json::from_slice(&std::fs::read(&kept).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             return Ok(json!({"deck": deck, "from": "kept", "world": world, "path": rel, "siblings": siblings(&real)}));
         }
-        let px = self.parallax()?;
-        let found = px.worlds.timeline(&world).into_iter().rev().find_map(|e| {
-            let made = e.engine.as_deref() == Some("slides") && matches!(e.action.as_deref(), Some("make") | Some("html"));
-            let args = e.args?;
-            (made && args["to"].as_str().map(|t| t.trim_start_matches("./")) == Some(rel.as_str())).then(|| args["deck"].clone())
-        });
-        match found {
+        match self.deck_in_history(&world, &rel, None) {
             Some(deck) if deck.is_object() => Ok(json!({"deck": deck, "from": "history", "world": world, "path": rel, "siblings": siblings(&real)})),
             _ => Err("This deck wasn't made from a deck Cookie knows (it was made some other way), so it can be marked and asked about, not edited here.".into()),
         }
+    }
+
+    /// The deck `rel` was last made from, in the world's history: the latest, or the latest
+    /// before checkpoint `before` was taken (by order in the history, which a clock can't tie).
+    pub(crate) fn deck_in_history(&self, world: &str, rel: &str, before: Option<u64>) -> Option<Value> {
+        let px = self.parallax().ok()?;
+        let events = px.worlds.timeline(world);
+        let end = before.and_then(|n| events.iter().position(|e| e.kind == "checkpoint" && e.checkpoint == Some(n))).unwrap_or(events.len());
+        events[..end].iter().rev().find_map(|e| {
+            let made = e.engine.as_deref() == Some("slides") && matches!(e.action.as_deref(), Some("make") | Some("html"));
+            let args = e.args.as_ref()?;
+            (made && args["to"].as_str().map(|t| t.trim_start_matches("./")) == Some(rel)).then(|| args["deck"].clone()).filter(Value::is_object)
+        })
     }
 
     /// Make the deck again from `deck`: the file opened and its sibling (the `.pptx` and the
@@ -334,8 +341,19 @@ mod tests {
         let saved = team.deck_save("anna", "deck.html", edited).await.unwrap();
         assert!(std::fs::read_to_string(files.join("deck.html")).unwrap().contains("Decisions get lost between tools"));
         assert_eq!(team.deck_source("anna", "deck.html").unwrap()["from"], "kept");
+        // Putting the earlier version back from Versions puts its deck back too.
+        let v = team.versions("anna", "deck.html").unwrap();
+        let before = v["versions"].as_array().unwrap().iter().find(|x| x["checkpoint"].is_u64()).unwrap()["checkpoint"].as_u64().unwrap();
+        let r = team.restore_version("anna", "deck.html", before).unwrap();
+        assert!(!std::fs::read_to_string(files.join("deck.html")).unwrap().contains("between tools"));
+        let back = team.deck_source("anna", "deck.html").unwrap();
+        assert_eq!(back["deck"]["slides"][1]["bullets"][1], "Decisions get lost", "the deck read back is the one shown");
+        assert_eq!(back["from"], "kept");
+        // And the restore itself is undone by rewinding to the checkpoint it kept.
+        px.worlds.rewind(&w.id, r["undo_checkpoint"].as_u64().unwrap()).unwrap();
+        assert!(std::fs::read_to_string(files.join("deck.html")).unwrap().contains("between tools"));
+        assert_eq!(team.deck_source("anna", "deck.html").unwrap()["deck"]["slides"][1]["bullets"][1], "Decisions get lost between tools");
         px.undo(saved["undo"].as_str().unwrap()).unwrap();
-        assert!(!std::fs::read_to_string(files.join("deck.html")).unwrap().contains("between tools"), "undone");
         assert!(team.deck_save("anna", "deck.html", json!({"slides": []})).await.is_err());
     }
 }

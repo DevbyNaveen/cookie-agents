@@ -791,6 +791,18 @@ impl Team {
         let px = self.parallax()?;
         let undo = px.worlds.checkpoint(id, &format!("Before restoring {rel} as it was at checkpoint {n}"))?;
         std::fs::copy(&old, &real).map_err(|e| e.to_string())?;
+        // A deck keeps the deck it was made from beside it: that goes back too, or (when that
+        // version had none) goes, so the deck is read from the world's history again.
+        if let (Some(old_src), Some(src)) = (parallax::engines::slides::source_path(&old), parallax::engines::slides::source_path(&real)) {
+            if old_src.is_file() {
+                std::fs::copy(&old_src, &src).map_err(|e| e.to_string())?;
+            } else if let Some(deck) = self.deck_in_history(id, rel, Some(n)) {
+                // That version kept none: the deck it was made from, as the history had it then.
+                std::fs::write(&src, serde_json::to_vec_pretty(&deck).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            } else if src.is_file() {
+                std::fs::remove_file(&src).map_err(|e| e.to_string())?;
+            }
+        }
         Ok(json!({"restored": rel, "from_checkpoint": n, "undo_checkpoint": undo, "world": id}))
     }
 
