@@ -1,7 +1,7 @@
 #!/bin/sh
-# Install Cookie from the latest GitHub release of DevbyNaveen/cookie-agent:
+# Install Cookie from the latest GitHub release of DevbyNaveen/cookie-agents:
 #
-#   curl -fsSL https://raw.githubusercontent.com/DevbyNaveen/cookie-agent/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/DevbyNaveen/cookie-agents/main/install.sh | sh
 #
 # It picks the archive for this computer (macOS or Linux, Apple silicon,
 # Intel or ARM), checks it against the SHA-256 the release publishes beside
@@ -16,7 +16,7 @@
 
 set -eu
 
-REPO="DevbyNaveen/cookie-agent"
+REPO="DevbyNaveen/cookie-agents"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'cookie install: %s\n' "$*" >&2; exit 1; }
