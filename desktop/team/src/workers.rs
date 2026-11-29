@@ -94,7 +94,10 @@ pub(crate) fn tool_for(team: &Arc<Team>, rec: &AgentRecord, price: Option<Price>
         effect: Effect::Write,
         guarded_args: Vec::new(),
         parallel_safe: false,
-        delegates: true,
+        // Its workers change only their own forks; what reaches the world is the merge, and
+        // the merge is this agent's own change. So it is not a second writer in the tree
+        // (the one-writer rule would otherwise refuse every agent that can also write).
+        delegates: false,
         foreign: false,
     };
     Arc::new(Workers { spec, team: Arc::downgrade(team), agent: rec.id.clone(), model: rec.model.clone(), price })
@@ -231,7 +234,10 @@ pub(crate) fn race_tool(team: &Arc<Team>, rec: &AgentRecord, price: Option<Price
         effect: Effect::Write,
         guarded_args: Vec::new(),
         parallel_safe: false,
-        delegates: true,
+        // Its workers change only their own forks; what reaches the world is the merge, and
+        // the merge is this agent's own change. So it is not a second writer in the tree
+        // (the one-writer rule would otherwise refuse every agent that can also write).
+        delegates: false,
         foreign: false,
     };
     Arc::new(Race { spec, team: Arc::downgrade(team), agent: rec.id.clone(), model: rec.model.clone(), price })
@@ -342,6 +348,29 @@ impl Tool for Race {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An agent that can write and also has workers and a race still runs: the workers change
+    /// only their own forks, so the one-writer-per-tree rule doesn't refuse the agent (it did,
+    /// 2026-11-29: "only one agent in a tree may change things; writers here: this agent, workers, race").
+    #[tokio::test]
+    async fn an_agent_that_writes_may_also_have_workers_and_a_race() {
+        use cookie_harness::providers::scripted::Scripted;
+        let dir = tempfile::tempdir().unwrap();
+        let team = Team::open(dir.path()).unwrap();
+        let rec = team
+            .add_agent(crate::AgentRecord {
+                id: "w".into(), name: "Builder".into(), model: "m".into(), job: "builds things".into(), created_at: 0,
+                grants: crate::store::Grants::none(), limits: Default::default(), probation_until: None, parent: None, shadow_of: None, handover: None, origin: None, version: 1,
+            })
+            .await
+            .unwrap();
+        let write: Arc<dyn Tool> = Arc::new(cookie_harness::tool::tool("write_note", "Write a note", json!({"type": "object"}), Effect::Write, |_| async { Ok("ok".to_string()) }));
+        let tools = vec![write, tool_for(&team, &rec, None), race_tool(&team, &rec, None)];
+        assert!(tools[1..].iter().all(|t| !t.spec().delegates && t.spec().effect == Effect::Write));
+        let agent = cookie_harness::Agent::with_provider(Arc::new(Scripted::new(vec![Scripted::text("Done.")])), "m").without_enkeon().tools(tools);
+        let out = agent.run("hello").await.expect("the agent runs");
+        assert_eq!(out, "Done.");
+    }
 
     /// Live: a real model builds two parts at once in copies of a world and they merge back.
     /// `COOKIE_LIVE_MODEL=anthropic:claude-haiku-5-5 ANTHROPIC_API_KEY=… cargo test -p cookie-team live_ -- --ignored`
