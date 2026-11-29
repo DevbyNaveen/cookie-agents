@@ -48,7 +48,7 @@ impl Team {
             .server
             .public_url
             .clone()
-            .ok_or("Set the public address others reach this computer at (Settings → Sharing) first.")?;
+            .ok_or("Set the public address others reach this computer at (Settings → Connections → Sharing) first.")?;
         let token = util::random_hex(24);
         let invite = Invite {
             id: util::new_id("invite"),

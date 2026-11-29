@@ -1,4 +1,4 @@
-// Settings → Channels: Slack, Discord, iMessage and Signal, beside Telegram.
+// Settings → Connections → Channels: Slack, Discord, iMessage and Signal, beside Telegram.
 // Each links chats with a one-time code; nothing from an unlinked chat
 // reaches an agent.
 const CHANNELS = [
@@ -6,7 +6,7 @@ const CHANNELS = [
   { kind: "discord", name: "Discord", what: "Talk to your agents in a Discord server or DM. Make a bot in the Developer Portal, switch on its Message Content intent, invite it, and paste its token.", fields: [["secret", "Bot token", true]] },
   { kind: "imessage", name: "iMessage", what: "Text your agents from your iPhone. Cookie reads this Mac's Messages (macOS asks for Full Disk Access) and answers through Messages. Works best with its own Apple ID signed in on this Mac.", fields: [] },
   { kind: "signal", name: "Signal", what: "Talk to your agents on Signal through signal-cli (brew install signal-cli, then register or link a number).", fields: [["account", "Number signal-cli uses, e.g. +37120000000"]] },
-  // These call Cookie, so they need a runner with a public address (Settings → Sharing).
+  // These call Cookie, so they need a runner with a public address (Settings → Connections → Sharing).
   { kind: "whatsapp", name: "WhatsApp", hook: true, what: "Talk to your agents on WhatsApp, through Meta's Cloud API. Every message is checked with your app secret; unsigned ones are refused.", fields: [["secret", "Access token", true], ["phone_id", "Phone number ID"], ["app_secret", "App secret (App settings → Basic)", true]] },
   { kind: "teams", name: "Microsoft Teams", hook: true, what: "Talk to your agents in a Teams personal chat, through an Azure bot. Every message's token is checked against Microsoft's keys.", fields: [["secret", "Bot client secret", true], ["app_id", "Microsoft App ID"]] },
   { kind: "mail", name: "Mail to Cookie", hook: true, what: "Give Cookie its own address and mail it jobs. Only mail from your addresses, proven by DKIM, gives a job; when someone else is on the thread you get a draft to send or skip.", fields: [["local", "Cookie's address: local part (e.g. me)"], ["domain", "Cookie's address: domain (e.g. cookie.example.com)"], ["you", "Your own addresses, comma separated"], ["name", "Name your replies are signed with"], ["smtp_host", "SMTP server (e.g. smtp.example.com)"], ["smtp_port", "SMTP port (587 or 465)"], ["smtp_user", "SMTP user"], ["secret", "SMTP password", true]] },

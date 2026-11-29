@@ -430,7 +430,7 @@ const SETTINGS = {
       el("h3", "group-title", "By agent"), agents,
       el("h3", "group-title", "Computer"), comp];
     if (m.unpriced_tokens) out.push(el("p", "set-note", `${num(m.unpriced_tokens)} tokens from earlier jobs ran before Cookie knew their model's price, so their cost wasn't recorded.`));
-    out.push(el("p", "set-note", "Prices: your own in Models, else Anthropic's list prices. Models on your Mac (Ollama) are free. The computer's hours are counted from when Cookie saw it awake."));
+    out.push(el("p", "set-note", "Prices: your own in Advanced → Keys and prices, else Anthropic's list prices. Models on your Mac (Ollama) are free. The computer's hours are counted from when Cookie saw it awake."));
     // Live while it runs: look again at the computer, and redraw if it woke or slept.
     if (pc?.set_up) call("computer_status").then((st) => { if (settingsTab === "usage" && (st.running_since ?? null) !== (pc.running_since ?? null)) openSettings("usage"); }).catch(() => {});
     return out;
@@ -1177,7 +1177,7 @@ function teamsPart() {
 /** A team file just made: copy it, or keep it in Downloads. */
 function showTeamFile(name, text) {
   const d = el("dialog", "sheet secret-sheet");
-  d.append(el("h2", null, "Your TEAM.md"), el("p", "muted", "Share it anywhere: a message, a gist, a repo. Someone adds it in Cookie under Settings → Market → Add a team; anyone can follow it by hand."), el("pre", "secret-pre team-pre", text));
+  d.append(el("h2", null, "Your TEAM.md"), el("p", "muted", "Share it anywhere: a message, a gist, a repo. Someone adds it in Cookie under Settings → Advanced → Market → Add a team; anyone can follow it by hand."), el("pre", "secret-pre team-pre", text));
   const end = el("div", "form-end");
   end.append(
     button("Save to Downloads", "quiet small", async () => { try { const p = await call("save_team_file", { name, text }); toast("Saved", p.replace(/^.*\/Downloads\//, "Downloads/"), "good"); } catch (e) { toast("Couldn't save it", String(e), "error"); } }),

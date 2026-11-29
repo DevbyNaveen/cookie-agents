@@ -164,7 +164,7 @@ impl Team {
     }
 
     /// Buy extra computer-hours for this month with the Enkeon project's credits. The person's
-    /// own act (Settings → Usage): never a tool an agent has.
+    /// own act (Settings → Usage and plan): never a tool an agent has.
     pub async fn buy_hours(&self, hours: u64) -> Result<Value, String> {
         let (base, key) = self.hosted_computers().ok_or("Sign in with Enkeon first.")?;
         let resp = reqwest::Client::new().post(format!("{base}/hours")).bearer_auth(&key).json(&json!({"hours": hours})).timeout(Duration::from_secs(30)).send().await.map_err(|e| format!("Couldn't reach Enkeon: {}", e.without_url()))?;
@@ -191,7 +191,7 @@ impl Team {
         if self.hosted_computers().is_some() {
             return crate::hosted::call(self, agent, tool, args).await;
         }
-        Err("This agent has no computer of its own yet: sign in with Enkeon for one, or set up a cloud computer (Settings → Usage).".into())
+        Err("This agent has no computer of its own yet: sign in with Enkeon for one, or set up a cloud computer (Settings → Usage and plan).".into())
     }
 
     /// A vault call's size held to the plan (asked for in `open` and `resize`).

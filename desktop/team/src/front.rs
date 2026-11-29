@@ -180,6 +180,9 @@ pub(crate) fn hire_tool(team: Weak<Team>) -> Arc<dyn Tool> {
     )
 }
 
+/// How the note that briefs a new hire begins: its chat shows what follows as Cookie talking to it.
+pub(crate) const BRIEFED: &str = "Cookie hired you and briefed you on the person:\n";
+
 const WELCOME: &str = "You were just hired onto the person's team of AI agents. Cookie, their main assistant, talked with them and briefs you below. \
 You write to the person first, in your own chat with them, before they write anything. What you say, how long it is, whether you ask them something \
 or simply start, is yours to judge from the brief and your job: open the way the best person in this job would with this particular person. \
@@ -199,7 +202,7 @@ impl Team {
         let hello = v["hello"].as_str().map(str::trim).filter(|h| !h.is_empty()).ok_or("It wrote no greeting.")?.to_string();
         let starters: Vec<String> = v["starters"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).map(|s| util::clip(s.trim(), 120)).filter(|s| !s.is_empty()).take(6).collect();
         let mut session = cookie_harness::Session::open(self.paths.session(&rec.id)).await.map_err(|e| e.to_string())?;
-        let note = format!("Cookie hired you and briefed you on the person:\n{}", if brief.is_empty() { "(no brief)" } else { brief });
+        let note = format!("{BRIEFED}{}", if brief.is_empty() { "(no brief)" } else { brief });
         session.append(cookie_harness::Message::harness_note(note)).await.map_err(|e| e.to_string())?;
         session.append(cookie_harness::Message::opening(hello)).await.map_err(|e| e.to_string())?;
         util::write_json(&self.paths.agent(&rec.id).join("starters.json"), &starters)?;
@@ -249,4 +252,46 @@ pub(crate) fn overview_tool(team: Weak<Team>) -> Arc<dyn Tool> {
             }
         },
     ))
+}
+
+#[cfg(test)]
+mod hire_talk_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Cookie hiring an agent reads as a conversation in both chats: Cookie's brief and the new
+    /// agent's first words in Cookie's, and Cookie's brief above those words in the new agent's.
+    #[tokio::test]
+    async fn a_hire_shows_as_cookie_talking_to_the_new_agent_in_both_chats() {
+        let dir = tempfile::tempdir().unwrap();
+        let team = Team::open(dir.path()).unwrap();
+        let model = "ollama:qwen3".to_string();
+        team.hire(crate::Hire { name: "Cookie".into(), job: "The person's main assistant, at the front desk.".into(), model: model.clone(), ..Default::default() }).await.unwrap();
+        let cookie = team.agents().await.into_iter().find(|a| a.name == "Cookie").unwrap();
+        let hired = team.hire(crate::Hire { name: "GTM Agent".into(), job: "Find and qualify leads for the person.".into(), model, ..Default::default() }).await.unwrap();
+        // What `welcome` leaves in the new agent's chat.
+        let mut s = cookie_harness::Session::open(team.paths.session(&hired.id)).await.unwrap();
+        s.append(cookie_harness::Message::harness_note(format!("{BRIEFED}Naveen builds Enkeon. Europe first."))).await.unwrap();
+        s.append(cookie_harness::Message::opening("Hi Naveen, I'm the GTM Agent.")).await.unwrap();
+        // What the hire leaves in Cookie's: the call, and its answer.
+        let args = json!({"name": "GTM Agent", "job": "Find and qualify leads for the person.", "brief": "Naveen builds Enkeon. Europe first."});
+        util::append_jsonl(&team.paths.session(&cookie.id), &json!({"role": "assistant", "origin": {"origin": "model"}, "content": [{"type": "tool_call", "id": "h1", "name": "hire_agent", "args": args}]})).unwrap();
+        util::append_jsonl(&team.paths.session(&cookie.id), &json!({"role": "user", "origin": {"origin": "system"}, "content": [{"type": "tool_result", "id": "h1", "output": "Hired GTM Agent (@gtm-agent).", "is_error": false}]})).unwrap();
+        // A hire the person declined, of a name nobody has: a step, never a conversation.
+        util::append_jsonl(&team.paths.session(&cookie.id), &json!({"role": "assistant", "origin": {"origin": "model"}, "content": [{"type": "tool_call", "id": "h2", "name": "hire_agent", "args": {"name": "Nobody", "job": "Nothing at all, ever.", "brief": ""}}]})).unwrap();
+        util::append_jsonl(&team.paths.session(&cookie.id), &json!({"role": "user", "origin": {"origin": "system"}, "content": [{"type": "tool_result", "id": "h2", "output": "The person said no.", "is_error": true}]})).unwrap();
+
+        let theirs = team.history(&cookie.id).await.unwrap();
+        let talks: Vec<_> = theirs.iter().filter_map(|l| l.talk.as_ref()).collect();
+        assert_eq!(talks.len(), 1, "one conversation: the hire that happened");
+        assert_eq!((talks[0].kind, talks[0].with_name.as_str(), talks[0].with_id.as_str()), ("team", "GTM Agent", hired.id.as_str()));
+        assert!(talks[0].messages[0].mine && talks[0].messages[0].text.contains("Europe first"), "Cookie's brief");
+        assert_eq!((talks[0].messages[1].mine, talks[0].messages[1].text.as_str()), (false, "Hi Naveen, I'm the GTM Agent."), "the new agent's first words");
+
+        let its = team.history(&hired.id).await.unwrap();
+        let t = its[0].talk.as_ref().expect("the brief comes first, as Cookie talking");
+        assert_eq!((t.with_name.as_str(), t.with_id.as_str(), t.messages[0].mine), ("Cookie", COOKIE_ID, false));
+        assert_eq!(t.messages[0].text, "Naveen builds Enkeon. Europe first.");
+        assert_eq!((its[1].from, its[1].text.as_str()), ("agent", "Hi Naveen, I'm the GTM Agent."));
+    }
 }

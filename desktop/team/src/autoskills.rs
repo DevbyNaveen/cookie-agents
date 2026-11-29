@@ -506,7 +506,7 @@ impl Team {
     /// A paired exam: `with` against `without`. Counts its spend.
     pub(crate) async fn skill_exam(self: &Arc<Self>, rec: &AgentRecord, what: &str, with: Variant, without: Variant) -> Result<(SkillTest, Verdict), String> {
         if !self.may_spend() {
-            return Err("Skill tests have reached this month's limit (Settings → Skills).".into());
+            return Err("Skill tests have reached this month's limit (Settings → Advanced → Skills).".into());
         }
         let cases = self.skill_cases(rec).await?;
         let exam = self.exam_between(&rec.id, what, cases, with, without).await?;

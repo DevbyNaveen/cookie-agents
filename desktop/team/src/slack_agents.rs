@@ -3,7 +3,7 @@
 //! Two ways, chosen in the agent's profile:
 //!
 //! - **Its voice in your team's Slack.** The one Slack bot the team already
-//!   uses (Settings → Channels) posts this agent's answers under its own name
+//!   uses (Settings → Connections → Channels) posts this agent's answers under its own name
 //!   and icon, so a channel reads like a team, not one bot. Needs the bot's
 //!   `chat:write.customize` scope; without it Slack posts as the bot.
 //! - **Its own Slack account.** Cookie makes a Slack app for the agent from a
@@ -285,7 +285,7 @@ impl Team {
         // One token, one agent: never the team's bot, never another agent's.
         let team_bot = self.channel_states().get("slack").and_then(|s| s.config["bot_user"].as_str().map(str::to_string));
         if team_bot.as_deref() == Some(bot.as_str()) {
-            return Err("That's your team's Slack bot (Settings → Channels). Each agent needs its own app.".into());
+            return Err("That's your team's Slack bot (Settings → Connections → Channels). Each agent needs its own app.".into());
         }
         if let Some((other, _)) = self.agent_slacks().into_iter().find(|(id, s)| id != agent && s.bot_user.as_deref() == Some(bot.as_str())) {
             let name = self.agent(&other).await.map(|a| a.name).unwrap_or(other);

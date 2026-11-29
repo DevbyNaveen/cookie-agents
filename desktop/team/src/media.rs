@@ -60,7 +60,7 @@ pub fn outputs(v: &Value) -> Vec<String> {
 
 /// Submit, wait, download. Returns the files written (relative to the agent's folder) and the request id.
 async fn generate(team: &Team, agent: &str, model: &str, body: Value, wait: Duration) -> Result<(Vec<String>, String), String> {
-    let auth = creds().ok_or("Higgsfield isn't set up: add its API key ID and secret in Settings → Models (from console.higgsfield.ai).")?;
+    let auth = creds().ok_or("Higgsfield isn't set up: add its API key ID and secret in Settings → Advanced → Keys and prices (from console.higgsfield.ai).")?;
     let (_, path, kind, _, _) = MODELS.iter().find(|m| m.0 == model).ok_or_else(|| format!("No model {model}. One of: {}.", MODELS.iter().map(|m| m.0).collect::<Vec<_>>().join(", ")))?;
     let idem = util::random_hex(16);
     let r = http().post(format!("{BASE}{path}")).header("Authorization", &auth).header("Idempotency-Key", &idem).json(&body).timeout(Duration::from_secs(60)).send().await.map_err(|e| e.to_string())?;
@@ -68,7 +68,7 @@ async fn generate(team: &Team, agent: &str, model: &str, body: Value, wait: Dura
     let v: Value = r.json().await.unwrap_or(Value::Null);
     if !status.is_success() {
         return Err(match status.as_u16() {
-            401 => "Higgsfield refused the key (401). Check the key ID and secret in Settings → Models.".into(),
+            401 => "Higgsfield refused the key (401). Check the key ID and secret in Settings → Advanced → Keys and prices.".into(),
             402 => "Higgsfield says the account is out of credits (402).".into(),
             404 | 423 | 503 => format!("That model isn't available to this Higgsfield account right now ({status})."),
             _ => format!("Higgsfield answered {status}: {}", util::clip(&v.to_string(), 300)),

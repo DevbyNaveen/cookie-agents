@@ -488,7 +488,7 @@ async fn handle_message(team: &Arc<Team>, bot: &Bot, m: &Value, jobs: &Arc<Mutex
             team.emit(TeamEvent::Channel { name: "telegram".into(), status: "linked".into() });
             bot.say(&chat, "Linked. Write @AgentName and what you need, or /agents to see your team.").await;
         } else {
-            bot.say(&chat, "This chat isn't linked to Cookie. Send the code Cookie shows in Settings → Channels.").await;
+            bot.say(&chat, "This chat isn't linked to Cookie. Send the code Cookie shows in Settings → Connections → Channels.").await;
         }
         return;
     }

@@ -237,7 +237,7 @@ async function skillsPanel(a) {
   // What Cookie is doing on its own.
   const auto = el("p", "muted small skills-auto");
   const spent = view.tests.spent_microdollars ? `$${(view.tests.spent_microdollars / 1e6).toFixed(2)}` : `${(view.tests.spent_tokens || 0).toLocaleString()} tokens`;
-  auto.textContent = `Cookie picks, tests and updates ${a.name}'s skills itself. ` + (view.picked_at ? `Picked ${fmtDate(view.picked_at)}. ` : "Picking them now. ") + (view.tests.on ? `Tests this month: ${spent} of $${view.tests.month_dollars}.` : "Tests are off (Settings → Skills).");
+  auto.textContent = `Cookie picks, tests and updates ${a.name}'s skills itself. ` + (view.picked_at ? `Picked ${fmtDate(view.picked_at)}. ` : "Picking them now. ") + (view.tests.on ? `Tests this month: ${spent} of $${view.tests.month_dollars}.` : "Tests are off (Settings → Advanced → Skills).");
   parts.push(auto);
   if (view.waiting || view.proposed.length) {
     const w = el("div", "group");
@@ -416,7 +416,7 @@ function byHandSection(a) {
   return [det];
 }
 
-/* ---------- Settings → Skills: the shelf ---------- */
+/* ---------- Settings → Advanced → Skills: the shelf ---------- */
 async function skillsSettings() {
   const [shelf, cfg] = await Promise.all([call("shelf"), call("auto_skills_cfg")]);
   const parts = [el("h2", null, "Skills")];

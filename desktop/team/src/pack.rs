@@ -156,7 +156,7 @@ impl Team {
 
     /// Packs listed at the market address in settings.
     pub async fn market(&self) -> Result<Vec<serde_json::Value>, String> {
-        let url = self.settings().await.market_url.ok_or("No market address is set (Settings → Market).")?;
+        let url = self.settings().await.market_url.ok_or("No market address is set (Settings → Advanced → Market).")?;
         if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") {
             return Err("A market address must be https.".into());
         }

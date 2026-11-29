@@ -224,7 +224,7 @@ async function webhookLine(r) {
     code.title = "Copy";
     code.onclick = () => navigator.clipboard.writeText(url).then(() => toast("Copied", "Its address. The secret goes in an Authorization: Bearer header."));
     line.append(code);
-  } else line.append(el("small", "routine-warn", "No address yet: turn on This team over HTTP in Settings → Sharing."));
+  } else line.append(el("small", "routine-warn", "No address yet: turn on This team over HTTP in Settings → Connections → Sharing."));
   line.append(button("New secret", "quiet small", async () => { if (!confirm("Make a new secret? The old one stops working at once.")) return; showSecret({ ...(await call("rotate_webhook", { id: r.id })), routine: r }); }));
   return line;
 }
@@ -241,7 +241,7 @@ function showSecret(made) {
     pre,
     el("div", "form-end"),
   );
-  if (!made.url) d.insertBefore(el("p", "routine-warn", "This team has no address yet: turn on This team over HTTP in Settings → Sharing, and use that address."), pre);
+  if (!made.url) d.insertBefore(el("p", "routine-warn", "This team has no address yet: turn on This team over HTTP in Settings → Connections → Sharing, and use that address."), pre);
   d.lastChild.append(
     button("Copy", "quiet small", () => navigator.clipboard.writeText(curl.replace(/\\\n\s*/g, " ")).then(() => toast("Copied", "The call, with its secret."))),
     button("Done", "primary small", () => d.close()),
@@ -300,7 +300,7 @@ const PANELS = {
     });
     limits.append(
       setRow("Steps per job", "Model calls before it must answer.", steps),
-      setRow("Dollars per job", "Needs a price for its model (Settings → Models).", job),
+      setRow("Dollars per job", "Needs a price for its model (Settings → Advanced → Keys and prices).", job),
       setRow("Dollars per month", "Past it, jobs wait until you raise it.", month),
     );
     const limitsEnd = el("div", "form-end"); limitsEnd.append(saveLimits);
@@ -603,7 +603,7 @@ const PANELS = {
     // Its bench cases and exams.
     const mine = bench.cases.filter((c) => c.agent === a.id);
     const bg = el("div", "group");
-    bg.append(setRow(`${mine.length} of your jobs on the bench`, mine.length ? "Changes to this agent are examined on these." : "Build the bench in Settings → Evolution once it has done some jobs.",
+    bg.append(setRow(`${mine.length} of your jobs on the bench`, mine.length ? "Changes to this agent are examined on these." : "Build the bench in Settings → Advanced → Evolution once it has done some jobs.",
       mine.length ? button("Run an exam now", "quiet small", async () => {
         const model = prompt("Try another model? Leave empty to check it as it is.", "") ?? null;
         if (model === null) return;
@@ -732,7 +732,7 @@ const PANELS = {
       voice.append(setRow(`Speak as ${a.name}`, `In your team's Slack, its answers show as “${a.name}” with its own icon, not as the bot. Your Slack app needs the chat:write.customize permission.`,
         toggle(!!st.voice, async (v) => { await call("agent_slack_voice", { agent: a.id, on: v, shape }); }, `Speak as ${a.name}`)));
     } else {
-      voice.append(setRow("Your team's Slack isn't connected", "Connect one Slack bot for the whole team in Settings → Channels; then each agent can speak in it under its own name.",
+      voice.append(setRow("Your team's Slack isn't connected", "Connect one Slack bot for the whole team in Settings → Connections → Channels; then each agent can speak in it under its own name.",
         button("Open channels", "quiet small", () => { closeProfile(); openSettings("channels"); })));
     }
     out.push(el("h3", "group-title", "In your team's Slack"), voice);

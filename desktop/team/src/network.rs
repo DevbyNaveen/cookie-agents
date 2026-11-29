@@ -443,7 +443,7 @@ impl Team {
                 return Err("Claim an address first.".into());
             }
             if on && c.relay.is_none() {
-                return Err("Set a relay first (Settings → Sharing).".into());
+                return Err("Set a relay first (Settings → Connections → Sharing).".into());
             }
             c.enabled = on;
             self.save_net_config(&c)?;

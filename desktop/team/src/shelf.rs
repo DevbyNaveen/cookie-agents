@@ -545,7 +545,7 @@ impl Team {
         if !held.is_empty() {
             let newly: Vec<&String> = held.iter().filter(|h| before.get(*h).map(|b| b.state != "held").unwrap_or(false)).collect();
             if !newly.is_empty() {
-                self.notice("cookie", "A skill update wants more", &format!("{}: see Settings → Skills to let it in or keep the old one.", newly.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")), None, false);
+                self.notice("cookie", "A skill update wants more", &format!("{}: see Settings → Advanced → Skills to let it in or keep the old one.", newly.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")), None, false);
             }
         }
         Ok(json!({"seen": seen, "added": added, "changed": changed, "refused": refused, "held": held, "errors": errors}))

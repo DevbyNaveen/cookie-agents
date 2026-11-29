@@ -383,7 +383,7 @@ function event(parts, cls = "") {
   return div;
 }
 
-const TALK_TOOLS = new Set(["ask_agent", "message_contact", "message_agent", "propose_deal"]);
+const TALK_TOOLS = new Set(["ask_agent", "message_contact", "message_agent", "propose_deal", "hire_agent"]);
 
 /** The salt that draws the other agent's face: yours for teammates, theirs for contacts. */
 const talkSalt = () => undefined;
@@ -2752,7 +2752,7 @@ function askLinkPin() {
       } catch (e) { err.textContent = String(e); err.hidden = false; pin.value = ""; pin.focus(); }
     });
     pin.onkeydown = (e) => { if (e.key === "Enter") go.click(); };
-    box.replaceChildren(el("h1", null, "Your PIN"), el("p", null, "This link opens your Cookie. Enter the six-digit PIN you set in Settings → Sharing."), pin, err, go);
+    box.replaceChildren(el("h1", null, "Your PIN"), el("p", null, "This link opens your Cookie. Enter the six-digit PIN you set in Settings → Connections → Sharing."), pin, err, go);
     pin.focus();
   });
 }

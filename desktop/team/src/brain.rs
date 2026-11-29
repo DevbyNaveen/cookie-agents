@@ -406,7 +406,7 @@ impl Team {
             if kept > 0 {
                 lines.push(format!("{kept} stay with Cookie"));
             }
-            self.notice(crate::front::COOKIE_ID, "Cookie sorted your spaces", &format!("{}. Change any in Settings → Spaces.", lines.join("; ")), None, false);
+            self.notice(crate::front::COOKIE_ID, "Cookie sorted your spaces", &format!("{}. Change any in Settings → Connections → Spaces.", lines.join("; ")), None, false);
         }
         out
     }
@@ -822,7 +822,7 @@ impl Team {
         self.forget_space(space).await
     }
 
-    /// What Settings → Spaces shows.
+    /// What Settings → Connections → Spaces shows.
     pub async fn spaces_view(&self) -> Value {
         let agents: Vec<Value> = self.agents().await.into_iter().filter(|a| a.shadow_of.is_none() && !crate::bench::is_probe(&a.id)).map(|a| json!({"id": a.id, "name": a.name})).collect();
         let st = self.brain_state();

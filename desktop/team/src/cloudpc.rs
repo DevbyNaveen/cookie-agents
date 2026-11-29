@@ -211,7 +211,7 @@ impl Team {
                         self.computer_move("on-demand").await?;
                         let c2 = self.computer().ok_or("The cloud computer went missing.")?;
                         aws::ec2(&cr, "StartInstances", &[("InstanceId.1".into(), c2.instance.clone())]).await?;
-                        self.notice(crate::front::COOKIE_ID, "Cloud computer at full price", "AWS had no Spot room for five minutes, so the cloud computer moved to full price (about $0.15 an hour while awake) with all its worlds. Move it back to Spot in Settings → Usage.", None, false);
+                        self.notice(crate::front::COOKIE_ID, "Cloud computer at full price", "AWS had no Spot room for five minutes, so the cloud computer moved to full price (about $0.15 an hour while awake) with all its worlds. Move it back to Spot in Settings → Usage and plan.", None, false);
                         break;
                     }
                     Err(e) if e.contains("capacity") => {

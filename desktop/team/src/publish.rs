@@ -204,7 +204,7 @@ impl Team {
 
     /// Publish (or publish again) a folder as a site: a private link at once.
     pub async fn publish_site(&self, agent: &str, folder: &str, name: &str) -> Result<Value, String> {
-        let base = self.apps_url().await.ok_or("Publishing needs an apps address for your team, and it has none yet (the team must be online: Settings → Sharing).")?;
+        let base = self.apps_url().await.ok_or("Publishing needs an apps address for your team, and it has none yet (the team must be online: Settings → Connections → Sharing).")?;
         let slug = slug_of(name);
         if slug.len() < 3 || RESERVED.contains(&slug.as_str()) {
             return Err("Give the site a name of at least three letters (and not one of Cookie's own pages).".into());

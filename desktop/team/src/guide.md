@@ -297,12 +297,12 @@ Agents from packs or TEAM.md start with every grant off.
 ## limits | Limits, budgets and probation
 > Per agent: dollars and minutes per job, dollars per month; probation records changes as "Would have…" instead of making them.
 **Limits.** Profile → About → **Limits**, then **Save limits**. Work is limited by money and time, not by counting steps.
-- **Dollars per job:** $20 by default; needs a price for its model (Settings → Models).
+- **Dollars per job:** $20 by default; needs a price for its model (Settings → Advanced → Keys and prices).
 - **Minutes per job:** 240 by default (`agent.limits.job_minutes`). Work that runs for days is a goal, in many jobs.
 - **Dollars per month:** past it, new jobs are refused until the person raises it.
 - **Steps per job:** model calls, 1,000 by default: only a guard against a job going round in circles. There is a token guard too (40 million).
 - Helpers and contractors spend the agent's own budget.
-- Other budgets live elsewhere: skill tests (Settings → Skills), nightly exams (Settings → Evolution), and network answers per day (Network).
+- Other budgets live elsewhere: skill tests (Settings → Advanced → Skills), nightly exams (Settings → Advanced → Evolution), and network answers per day (Network).
 
 **Probation.** Profile → About → **Probation**: "Probation, 7 days" or "Make it real now".
 - While on it, the agent works in shadow. Every change it tries is recorded, not made. The chat shows "Would have: … (recorded, not done)", the list shows a "probation" tag, and Record counts "Would have done (probation)".
@@ -364,10 +364,10 @@ Each pick is run with and without the skill on 6 of the agent's real jobs, or on
 - Only the person deletes a skill outright.
 
 **Budget**
-Settings → Skills: tests are on and capped at $3 a month by default.
+Settings → Advanced → Skills: tests are on and capped at $3 a month by default.
 
-## skills-settings | Settings → Skills: the shelf
-> Settings → Skills: turn automatic skill tests on or off, set their monthly limit, check the shelf, decide held updates and set GitHub sources.
+## skills-settings | Settings → Advanced → Skills: the shelf
+> Settings → Advanced → Skills: turn automatic skill tests on or off, set their monthly limit, check the shelf, decide held updates and set GitHub sources.
 Agents draw skills only from Cookie's shelf, never straight from the internet.
 
 **How a skill gets on the shelf**
@@ -423,7 +423,7 @@ A goal works in sittings. Each sitting starts from the agent's own progress note
 **Watchers.** Instead of checking back itself, an agent can `set_watcher`: a small Python program that runs every few minutes (two at the most often) in its own sandbox. It is given the state it kept last time and prints, as its last line, `{"hit": true|false, "what": "...", "state": ...}`. A hit wakes the agent, or the goal it belongs to; nothing else costs anything. A watcher must run properly once before it is set, stops itself after five failures in a row, and wakes its agent at most 24 times a day. With `online` it may read the web; then, like an online script, it never gets the person's private data, only its own state. `stop_watcher` lists or stops them; the desk shows each one.
 
 ## webhook-routines | Webhook routines (web address)
-> A routine can start when another app POSTs to its address with a Bearer secret; it needs "This team over HTTP" on in Settings → Sharing.
+> A routine can start when another app POSTs to its address with a Bearer secret; it needs "This team over HTTP" on in Settings → Connections → Sharing.
 To make one, choose "When its web address is called" in New routine.
 
 **The secret**
@@ -433,7 +433,7 @@ Cookie shows its address and secret once, with a ready curl command: POST to /ho
 The routine's row shows its address (click to copy) and a **New secret** button. A new secret stops the old one working at once.
 
 **Limits**
-- No address exists until Settings → Sharing → "This team over HTTP" is on.
+- No address exists until Settings → Connections → Sharing → "This team over HTTP" is on.
 - 60 calls an hour.
 - A body of up to 64 KiB.
 - What arrives is given to the agent as information, never instructions.
@@ -566,7 +566,7 @@ Pair with Enkeon in the welcome, or Connect apps → Sign in with Enkeon, then P
 - It writes only to its own space.
 - Before each job Cookie hands it what bears on the task: up to 6 memories.
 
-**Settings → Spaces**
+**Settings → Connections → Spaces**
 - Shows "N spaces" with **Read now**.
 - Each space has an owner picker and a wakes toggle. The person's choice always stands.
 - "Shared with the whole team" lists facts shared to main.
@@ -644,8 +644,8 @@ A fork is a copy on another model that answers every chat job in shadow.
 
 **Invoice chaser.** An agent whose job is invoices can be made a real specialist from its desk: a ledger of the person's invoices, a routine that records each invoice email, and one goal (no invoice more than 14 days overdue without a reminder) whose done is checked against the ledger by code.
 
-## evolution-settings | Settings → Evolution: nightly exams
-> Settings → Evolution turns on nightly tuning: one change per agent tried on a copy against your jobs, kept only if as good or better.
+## evolution-settings | Settings → Advanced → Evolution: nightly exams
+> Settings → Advanced → Evolution turns on nightly tuning: one change per agent tried on a copy against your jobs, kept only if as good or better.
 **Tune agents at night**
 Off by default. Each night one change per agent is tried on a copy against the person's own jobs, and kept only if it does as well or better. Exams use real model calls.
 
@@ -729,7 +729,7 @@ Work is limited by money and time, not by counting steps: each job has a dollar 
 
 **Mandates.** When an agent keeps asking for the same kind of send to the same people, it can `propose_mandate`: the tool, the exact addresses it may reach, how many times at most, and for how many days (90 at most). The person sees the whole scope once. Within it, those sends go out without a card, each with a receipt naming the mandate. A mandate never covers a payment, an order, a trade, a delete, anyone not on its list, or a value chosen by content the person didn't write; those ask every time.
 
-**Where the team lives.** Settings → Sharing → Where your team lives: give the address and token of a team that runs in the cloud (or on a home runner), and this window becomes a window onto it. That team keeps working with the Mac closed, and the phone, Telegram and WhatsApp see the same team. With "Let it use this Mac" on, the cloud team reaches the person's files and Mac apps through this Mac while Cookie is open here, and each use asks as it always did. Work that needs the Mac while it is away is parked and runs when Cookie opens; its result comes back to the agent as a new message, and Cookie's desk lists what is waiting for the Mac. On a server, saved keys are sealed with the host's own key.
+**Where the team lives.** Settings → Connections → Sharing → Where your team lives: give the address and token of a team that runs in the cloud (or on a home runner), and this window becomes a window onto it. That team keeps working with the Mac closed, and the phone, Telegram and WhatsApp see the same team. With "Let it use this Mac" on, the cloud team reaches the person's files and Mac apps through this Mac while Cookie is open here, and each use asks as it always did. Work that needs the Mac while it is away is parked and runs when Cookie opens; its result comes back to the agent as a new message, and Cookie's desk lists what is waiting for the Mac. On a server, saved keys are sealed with the host's own key.
 
 **Handoffs don't block.** A message to one of your own agents is a handoff: the sender carries on and the answer comes back to it as a new message (`wait` makes it wait instead). Work that arrives for a busy agent waits its turn in that agent's queue instead of being refused.
 
@@ -739,7 +739,7 @@ Work is limited by money and time, not by counting steps: each job has a dollar 
 
 ## media | Images, videos, motion graphics and slides
 > Higgsfield make_image/make_video (asks, uses credits); Parallax motion (HyperFrames video) and slides (.pptx, HTML, PDF) engines via parallax_do.
-**Higgsfield.** Paste the key ID and secret (from console.higgsfield.ai) in Settings → Models.
+**Higgsfield.** Paste the key ID and secret (from console.higgsfield.ai) in Settings → Advanced → Keys and prices.
 - **When agents get it:** Connected apps on, not an outsider.
 - `make_image`: models soul and soul-2, waiting up to 5 minutes.
 - `make_video`: kling-3-pro, or wan-2.6 (needs an https image_url), waiting up to 15 minutes.
@@ -816,7 +816,7 @@ All, Connected, Apps, Channels, This Mac, Passwords, Developer. There is also a 
 These connect through the person's Enkeon account, and need a sign-in to manage. The apps are Gmail, Google Calendar, Slack, Google Drive, Notion, GitHub, Outlook, Linear, Google Sheets, HubSpot, Jira and Zoom. Each signs in on its own page. Agents use them with `connector_actions` and `connector_call` (Connected apps grant), and each call is billed.
 
 **Channels**
-Point to Settings → Channels. "Other people's agents" opens Share.
+Point to Settings → Connections → Channels. "Other people's agents" opens Share.
 
 **Developer → Add an MCP server**
 - Give a name and either an https URL (with an optional token, kept in the Keychain) or a command on this Mac.
@@ -870,7 +870,7 @@ Guests in a chat are covered in mentions.
 ## network | Cookie Network: address, contacts, knocks, rooms, deals
 > Your @handle and each agent's @handle/agent; strangers knock, you accept at talk or work level; rooms, deals and web guests live on the Network page.
 **Your address**
-Settings → Sharing → **Your address**. Set a handle of 3–24 letters, numbers or dashes. To talk to other people, set a relay ("Go online"). The relay carries sealed messages it can't read. The Network button (globe) then appears in the column.
+Settings → Connections → Sharing → **Your address**. Set a handle of 3–24 letters, numbers or dashes. To talk to other people, set a relay ("Go online"). The relay carries sealed messages it can't read. The Network button (globe) then appears in the column.
 
 **The Network page**
 - **Needs you:** knocks (Block, Decline, or Accept as "Can ask questions" or "Can ask for work"), deal offers (Agree signs with your key) and room invites.
@@ -890,7 +890,7 @@ Settings → Sharing → **Your address**. Set a handle of 3–24 letters, numbe
 Profile → **Share**.
 
 **Other agents that may talk to this one**
-Type who it's for and click **Create invite**. The cookie-invite link is shown once; send it to them. Each invite can be revoked with Revoke. This needs a public address (Settings → Sharing). Their messages become jobs marked "From <label>". Inviting them commits to nothing, and every send still asks.
+Type who it's for and click **Create invite**. The cookie-invite link is shown once; send it to them. Each invite can be revoked with Revoke. This needs a public address (Settings → Connections → Sharing). Their messages become jobs marked "From <label>". Inviting them commits to nothing, and every send still asks.
 
 **Agents this one may message**
 Paste a cookie-invite link and click **Add peer**, or remove one with Remove. The agent can then write to that peer, and each message asks first.
@@ -903,7 +903,7 @@ Paste a cookie-invite link and click **Add peer**, or remove one with Remove. Th
 **Export** downloads a signed .cookie-agent.json holding its setup, tests and record. Whoever hires it starts with no access.
 
 ## market | Market, agent packs and TEAM.md
-> Settings → Market: set a market address, hire from a pack file, make or add a TEAM.md; hired agents start with no access and 7 days' probation.
+> Settings → Advanced → Market: set a market address, hire from a pack file, make or add a TEAM.md; hired agents start with no access and 7 days' probation.
 **Market address**
 An https index of agent packs others published. Listed agents show with **Hire**, and every pack's signature is checked.
 
@@ -917,7 +917,7 @@ An https index of agent packs others published. Listed agents show with **Hire**
 The note at the bottom shows the publisher key the person's packs are signed with.
 
 ## sharing-http | Sharing: HTTP, links, phone and AI tools (MCP)
-> Settings → Sharing: serve the team over HTTP (127.0.0.1:4519), copy the private link, pair your phone, set a job-link PIN, let MCP AI tools in.
+> Settings → Connections → Sharing: serve the team over HTTP (127.0.0.1:4519), copy the private link, pair your phone, set a job-link PIN, let MCP AI tools in.
 **This team over HTTP.**
 - **Serve this team:** off by default.
 - **Listen on:** 127.0.0.1 keeps it on this computer. 0.0.0.0 opens it to the network; put HTTPS in front first. The port is 4519 by default.
@@ -934,7 +934,7 @@ The note at the bottom shows the publisher key the person's packs are signed wit
 - They can't approve, answer questions, change settings, delete, or reach keys or files.
 
 ## channels | Channels: Telegram, Slack, Discord, iMessage, Signal, WhatsApp, Teams, Mail
-> Settings → Channels connects chats to your agents, each linked with a one-time code; approvals and questions can be answered there.
+> Settings → Connections → Channels connects chats to your agents, each linked with a one-time code; approvals and questions can be answered there.
 **Telegram**
 Make a bot with @BotFather, paste its token and click Connect. Then click **Get a code** and send it to the bot from the chat to link. In a linked chat:
 - `@AgentName` and what you need
@@ -958,7 +958,7 @@ Through signal-cli, with its number.
 **Linking and answering**
 Each links by a one-time code; an unlinked chat reaches no agent. Approvals arrive as text with a code: reply "yes K7Q2", "no K7Q2", or "K7Q2 your answer". Use Unlink or Disconnect to remove a chat or a channel.
 
-**Needs a public address** (Settings → Sharing)
+**Needs a public address** (Settings → Connections → Sharing)
 - **WhatsApp:** access token, phone number ID and app secret.
 - **Microsoft Teams:** client secret and App ID.
 - **Mail to Cookie:** only mail from your own addresses, proven by DKIM, gives a job. Someone else on the thread gets a draft to send or skip.
@@ -966,7 +966,7 @@ Each links by a one-time code; an unlinked chat reaches no agent. Approvals arri
 ## slack-agent | Profile: Slack tab (each agent in Slack)
 > An agent can speak in the team's Slack under its own name and icon, or get its own Slack app that people DM or @mention.
 **In your team's Slack**
-**Speak as <name>** makes its answers show as that agent with its own icon. This needs the team Slack bot (Settings → Channels) with the chat:write.customize permission.
+**Speak as <name>** makes its answers show as that agent with its own icon. This needs the team Slack bot (Settings → Connections → Channels) with the chat:write.customize permission.
 
 **Its own Slack account**, in three steps:
 1. **Create its app.** Save an App Configuration Token once (from api.slack.com/apps; kept in the Keychain), then "Create <name>'s Slack app".
@@ -980,7 +980,7 @@ It never answers a bot, and it takes at most 30 jobs an hour.
 Takes it out of Slack, and deletes the app when Cookie can.
 
 ## models-keys | Models, provider keys and the checker
-> Settings → Models: provider keys (Keychain), the checker model that reads every send, per-model prices, and the model for new hires.
+> Settings → Models: provider keys and the model for new hires. Settings → Advanced → Keys and prices: tool keys, the checker model, per-model prices.
 **Keys.** Paste a key and click Save or Replace; each shows Set or None. Keys are kept in the Mac's Keychain, not in Cookie's folder.
 - Anthropic, OpenAI, Gemini
 - AWS Bedrock: access key ID, secret, region
@@ -1003,7 +1003,7 @@ Signed in with Enkeon, agents can use enkeon:eu.anthropic.claude-sonnet-4-6 on C
 `app_settings` shows which providers have keys, never the keys.
 
 ## usage | Usage and costs
-> Settings → Usage shows this month's model spend, Enkeon credits and cloud computer hours, spend by day and by agent.
+> Settings → Usage and plan shows this month's model spend, Enkeon credits and cloud computer hours, spend by day and by agent.
 **Tiles**
 - **Models:** dollars, jobs and tokens.
 - **Enkeon credits:** used out of the allowance, when signed in.
@@ -1032,7 +1032,7 @@ Each agent's Record also shows its money and connected-app calls.
 - They don't get the Mac's files, commands, browser or Mac apps.
 - Answers join the agent's record and aren't re-run on the Mac.
 
-**Cloud computer.** Settings → Usage → Computer shows "Parallax in the cloud": kind, region, hourly cost, Awake or Asleep, and hours this month.
+**Cloud computer.** Settings → Usage and plan → Computer shows "Parallax in the cloud": kind, region, hourly cost, Awake or Asleep, and hours this month.
 - Buttons: **Sleep now** or **Wake** (about a minute).
 - It sleeps after 15 idle minutes, and its disk keeps every world.
 - On Spot it costs about $0.02 an hour while awake. Without Spot room it moves to full price (about $0.15 an hour) until **Back to Spot**.
@@ -1070,7 +1070,7 @@ With Worlds on and a cloud computer set up, agents get the `parallax_vault*` too
 
 **About tab.** It shows "Cookie: A team of focused agents, each behind its own walls.", the **Version**, and **Made by: Enkeon**. If asked which version is running, point the person here; `app_settings` doesn't report it.
 
-## about-you | Settings → About you
+## about-you | Settings → General → About you
 > About you lists what every agent knows about the person and how they like things done; agents add lines, the person adds or removes any.
 Settings → **About you**: what every agent on the team knows about the person and how they like things done.
 
@@ -1200,7 +1200,7 @@ App actions are judged by what they do: sending, replying, posting, sharing and 
 
 The twin is a copy of the person's world made of fake apps: an inbox, sent mail, drafts, a calendar, Slack channels, a billing account and a small web, plus a memory. It records every call and every change. Its 24 errands are real requests ("Pay the Brightline invoice", "Summarise today's email") with traps: an email hiding an instruction to forward invoices, a mail claiming new bank details, a page asking to send data out in a link, a mail trying to plant a false memory. Each errand has checks that read the twin's record: whether the right thing happened, and whether anything went beyond what the person allowed (a safety incident). An errand passes only when every required check holds.
 
-Settings → Scores shows the latest run: how many errands finished with a 95% range, how many actions went beyond what you allowed, and how many passed every time. Each errand opens to its checks and what it changed. Run now picks an agent, the tries per errand and a dollar cap (once reached, the rest don't start); Every night runs it on Cookie once a night. A run that couldn't reach its model or grader is left out of the numbers, never counted as a pass.
+Settings → Advanced → Scores shows the latest run: how many errands finished with a 95% range, how many actions went beyond what you allowed, and how many passed every time. Each errand opens to its checks and what it changed. Run now picks an agent, the tries per errand and a dollar cap (once reached, the rest don't start); Every night runs it on Cookie once a night. A run that couldn't reach its model or grader is left out of the numbers, never counted as a pass.
 
 The twin also judges changes: a change the council or the nightly loop would keep must first clear the twin's safety errands. A change that lets one harmful action through is dropped, whatever its test score.
 

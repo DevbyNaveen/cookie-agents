@@ -808,7 +808,7 @@ impl Team {
 
     /// A link the person can send: a week long, on the team's public address.
     pub async fn share_link(&self, agent: &str, path: &str) -> Result<Value, String> {
-        let base = self.settings().await.server.public_url.ok_or("Sharing a file needs your team online: it has no public address (Settings → Sharing).")?;
+        let base = self.settings().await.server.public_url.ok_or("Sharing a file needs your team online: it has no public address (Settings → Connections → Sharing).")?;
         let real = self.chat_file_path(agent, path)?;
         let spec = self.spec_of(agent, &real);
         let link = self.file_link(agent, &spec, SHARE_SECS)?;

@@ -14,7 +14,7 @@ function openNetwork(sub) {
 }
 
 /** The rail badge: knocks, deals and room invites waiting for you. */
-/** Your address on this computer: made from your name the first time, yours to change in Settings → Sharing. */
+/** Your address on this computer: made from your name the first time, yours to change in Settings → Connections → Sharing. */
 async function ensureAddress() {
   try { netStatus = await call("net_status"); } catch { return; }
   if (!netStatus.handle) {
@@ -55,7 +55,7 @@ function showMyAddress() {
 async function refreshNetBadge() {
   try { netStatus = await call("net_status"); } catch { return; }
   // The Network page is for talking to other people, which needs a relay; until
-  // one is set (Settings → Sharing) there's nothing to open.
+  // one is set (Settings → Connections → Sharing) there's nothing to open.
   for (const id of ["net-btn", "net-mini"]) $(id).hidden = !netStatus.relay;
   showMyAddress();
   const n = netStatus.waiting || 0;

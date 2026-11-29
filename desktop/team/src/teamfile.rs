@@ -191,7 +191,7 @@ fn playbook_of(name: &str, about: &str, agents: &[TeamAgent]) -> String {
         }
         s.push('\n');
     }
-    s.push_str("---\nMade with Cookie. Add this team in Cookie (Settings → Market → Add a team), or follow it by hand.\n");
+    s.push_str("---\nMade with Cookie. Add this team in Cookie (Settings → Advanced → Market → Add a team), or follow it by hand.\n");
     s
 }
 

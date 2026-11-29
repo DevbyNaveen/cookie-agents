@@ -298,7 +298,7 @@ where
                 Ok(r) => msg.get("id").map(|id| rpc_error(id, &format!("Cookie answered {}.", r.status()))),
                 Err(_) => msg.get("id").map(|id| rpc_error(id, "Cookie isn't running. Open the Cookie app, then try again.")),
             },
-            None => msg.get("id").map(|id| rpc_error(id, "Cookie isn't open to AI tools on this computer: in Cookie, Settings → Sharing → AI tools, turn it on.")),
+            None => msg.get("id").map(|id| rpc_error(id, "Cookie isn't open to AI tools on this computer: in Cookie, Settings → Connections → Sharing → AI tools, turn it on.")),
         };
         if let Some(a) = answer {
             let mut s = serde_json::to_string(&a).unwrap_or_default();

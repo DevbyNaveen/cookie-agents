@@ -1,6 +1,6 @@
 //! Agents that evolve, a little each night, and only when an exam says so.
 //!
-//! Off until you turn it on (Settings → Evolution): every exam runs real model
+//! Off until you turn it on (Settings → Advanced → Evolution): every exam runs real model
 //! calls on your bench, so a night has a budget. At the hour you choose, with
 //! nothing at work, each agent with bench cases gets at most one change tried:
 //!

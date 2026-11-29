@@ -899,6 +899,13 @@ impl Team {
         self.runs.lock().unwrap().iter().map(|(k, r)| (side_of(k).unwrap_or(k).to_string(), r.job.clone())).collect()
     }
 
+    /// The first thing an agent said in its own chat (a new hire's greeting).
+    async fn first_words(&self, id: &str) -> Option<String> {
+        let path = self.paths.session(id);
+        let session = if path.exists() { Session::load(&path).await.ok()? } else { return None };
+        session.messages().iter().find(|m| matches!(m.role(), cookie_harness::Role::Assistant)).map(|m| m.text()).filter(|t| !t.trim().is_empty())
+    }
+
     /// The agent's conversation, as the chat shows it.
     pub async fn history(&self, id: &str) -> Result<Vec<Line>, String> {
         let path = self.paths.session(id);
@@ -973,6 +980,14 @@ impl Team {
                 }
             }
             let from = match (m.role(), m.origin()) {
+                // The brief Cookie hired it with: Cookie talking to it, before its first words.
+                (cookie_harness::Role::User, cookie_harness::Origin::System) if text.starts_with(crate::front::BRIEFED) => {
+                    let brief = text[crate::front::BRIEFED.len()..].trim().to_string();
+                    let cookie = team.iter().find(|a| a.id == crate::front::COOKIE_ID);
+                    let who = cookie.map(|a| a.name.clone()).unwrap_or_else(|| "Cookie".into());
+                    push_talk(&mut out, Talk { kind: "team", with_name: who.clone(), with_id: crate::front::COOKIE_ID.into(), with_sign: None, with_address: None, asked: String::new(), messages: vec![TalkMsg { who, mine: false, text: brief }], ms: None });
+                    continue;
+                }
                 // A job's own note is for the agent, not the transcript.
                 (cookie_harness::Role::User, cookie_harness::Origin::System) => continue,
                 (cookie_harness::Role::User, cookie_harness::Origin::User) => "you",
@@ -1049,7 +1064,14 @@ impl Team {
                     continue;
                 };
                 talk.ms = facts.get(call_id).and_then(|f| Some(f.end?.saturating_sub(f.start?)));
-                let (answer, failed) = results.get(call_id).cloned().unwrap_or_default();
+                let (mut answer, failed) = results.get(call_id).cloned().unwrap_or_default();
+                // A hire's answer is the new agent's own first words, from its chat.
+                if name == "hire_agent" {
+                    if failed || answer.is_empty() {
+                        continue;
+                    }
+                    answer = self.first_words(&talk.with_id).await.unwrap_or_default();
+                }
                 let asked = talk.asked.clone();
                 // Keep only the answer itself, without the tool's "X answered:" lead-in.
                 let reply = answer.split_once(" answered:\n").map(|(_, r)| r.to_string()).unwrap_or(answer);
@@ -1538,6 +1560,13 @@ fn talk_of(name: &str, args: &serde_json::Value, team: &[AgentRecord], contacts:
             Some(Talk { kind: "peer", with_name: "Another person's agent".into(), with_id: to.clone(), with_sign: None, with_address: Some(to), asked: s("text"), messages: Vec::new(), ms: None })
         }
         "message_agent" => Some(Talk { kind: "peer", with_name: "Another person's agent".into(), with_id: s("to"), with_sign: None, with_address: Some(s("to")), asked: s("message"), messages: Vec::new(), ms: None }),
+        // Hiring: Cookie briefs the new agent, and it answers with its first words (`front::welcome`).
+        // Only once it is on the team: a hire the person declined is a step, not a conversation.
+        "hire_agent" => {
+            let hired = team.iter().find(|a| a.name.eq_ignore_ascii_case(s("name").trim()))?;
+            let brief = if s("brief").trim().is_empty() { s("job") } else { s("brief") };
+            Some(Talk { kind: "team", with_name: hired.name.clone(), with_id: hired.id.clone(), with_sign: None, with_address: None, asked: format!("You're hired. Your job: {}\n\n{brief}", s("job").trim()), messages: Vec::new(), ms: None })
+        }
         _ => None,
     }
 }

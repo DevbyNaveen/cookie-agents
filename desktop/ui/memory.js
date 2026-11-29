@@ -172,7 +172,7 @@ async function followsSection(a) {
     const note = [f.owns ? (f.wakes ? "It owns this: new things here can wake it" : "It owns this") : "It reads this", f.memory_count != null ? `${f.memory_count} memories` : ""].filter(Boolean).join(" · ");
     g.append(setRow(f.space, note, f.owns ? el("span", "tag", "owner") : button("Stop", "quiet small", async () => { await call("set_follow", { id: a.id, space: f.space, on: false }); refreshProfile(); })));
   }
-  if (follows.length > 40) g.append(setRow(`And ${follows.length - 40} more`, "Settings → Spaces lists them all.", null));
+  if (follows.length > 40) g.append(setRow(`And ${follows.length - 40} more`, "Settings → Connections → Spaces lists them all.", null));
   out.push(g);
   if (sv?.spaces?.length) {
     const add = el("form", "group edit about-add");
@@ -187,7 +187,7 @@ async function followsSection(a) {
   return out;
 }
 
-/* ---------- Settings → Spaces ---------- */
+/* ---------- Settings → Connections → Spaces ---------- */
 async function spacesSettings() {
   const v = await call("spaces_view");
   const parts = [el("h2", null, "Spaces")];
