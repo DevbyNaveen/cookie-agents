@@ -128,6 +128,10 @@ impl Team {
                     if e.at < from || e.at > to || !matches!(e.kind.as_str(), "do" | "undo" | "merge" | "rewind" | "kept" | "made" | "forked") {
                         continue;
                     }
+                    // An action that changed no file is already a step; only real changes are shown.
+                    if e.files.is_empty() && e.kind == "do" {
+                        continue;
+                    }
                     events.push(json!({"type": "change", "at": e.at * 1000, "world": id, "world_name": name, "what": e.what, "files": e.files, "change": e.change}));
                 }
             }
