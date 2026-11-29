@@ -531,7 +531,13 @@ pub(crate) fn free_move(tool: &str, preview: &str) -> bool {
     let mut lines = preview.lines();
     let target = lines.next().unwrap_or("").to_lowercase();
     // An element it never read can't be judged: the person decides.
-    if target.contains("was not on the page it last read") || SENSITIVE.iter().any(|w| has_word(&target, w)) {
+    if target.contains("was not on the page it last read") {
+        return false;
+    }
+    // Judged by what the element says (its label, in quotes), not by its kind: a "submit" field
+    // labelled "Add to cart" or "Search" is a move; one labelled "Place order" is not.
+    let label = target.split_once('"').and_then(|(_, r)| r.rsplit_once('"')).map(|(l, _)| l).filter(|l| !l.trim().is_empty()).unwrap_or(&target);
+    if SENSITIVE.iter().any(|w| has_word(label, w)) {
         return false;
     }
     if tool == "browser_type" {
@@ -1249,6 +1255,9 @@ mod free_move_tests {
                      "Click in its browser: [5] button \"Book this room\"\nIts reason: x", "Click in its browser: [8], which was not on the page it last read\nIts reason: x"] {
             assert!(!free_move("browser_click", asks), "{asks}");
         }
+        assert!(free_move("browser_click", "Click in its browser: [44] field:submit \"Add to cart\"\nIts reason: add it"), "judged by its label, not its kind");
+        assert!(!free_move("browser_click", "Click in its browser: [44] field:submit \"Place your order\"\nIts reason: x"));
+        assert!(!free_move("browser_click", "Click in its browser: [44] field:submit \"\"\nIts reason: x"), "a submit with no label is not a known move");
         assert!(free_move("browser_type", "Type into [2] textbox \"Search\" in its browser, then press Enter:\nbest show hn launches 2026"));
         assert!(!free_move("browser_type", "Type into [3] textbox \"Password\" in its browser:\nhunter2"));
         assert!(!free_move("browser_type", "Type into [3] textbox \"Card number\" in its browser:\n4111 1111 1111 1111"));
