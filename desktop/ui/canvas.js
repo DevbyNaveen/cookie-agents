@@ -152,12 +152,14 @@ async function openCanvas(agentId, t, version = null) {
   ask.onclick = () => askAbout(t, canvas?.pages ? canvas.slide + 1 : null);
   acts.append(ask);
   if (t.can?.versions) {
-    const hist = el("button", "pill doc-btn", "Versions");
+    const hist = el("button", "pill doc-btn act-wide", "Versions");
     hist.type = "button";
     hist.onclick = (e) => { e.stopPropagation(); showVersions(acts, agentId, t); };
     acts.append(hist);
   }
-  acts.append(saveButton(t));
+  const save = saveButton(t);
+  save.classList.add("act-wide", "save-btn");
+  acts.append(save);
   const more = el("button", "round soft doc-more");
   more.type = "button";
   more.setAttribute("aria-label", "More");
@@ -298,7 +300,14 @@ function slidesViewer(body, agentId, t, d) {
     img.src = furl(pages[canvas.slide]);
     count.textContent = `Slide ${canvas.slide + 1} of ${pages.length}`;
     thumbs.forEach((b, j) => b.classList.toggle("on", j === canvas.slide));
-    thumbs[canvas.slide].scrollIntoView({ block: "nearest", inline: "nearest" });
+    // Keep the current slide in view in the strip, without moving anything else.
+    // (A column beside the slide in a wide window, a row under it in a narrow one.)
+    const tb = thumbs[canvas.slide];
+    const across = getComputedStyle(strip).flexDirection === "row";
+    const [pos, size, scroll, view] = across ? ["offsetLeft", "offsetWidth", "scrollLeft", "clientWidth"] : ["offsetTop", "offsetHeight", "scrollTop", "clientHeight"];
+    const at = tb[pos];
+    if (at < strip[scroll]) strip[scroll] = at - 8;
+    else if (at + tb[size] > strip[scroll] + strip[view]) strip[scroll] = at + tb[size] - strip[view] + 8;
     prev.disabled = canvas.slide === 0;
     next.disabled = canvas.slide === pages.length - 1;
     // The next slide, ready before it is asked for.
@@ -308,7 +317,9 @@ function slidesViewer(body, agentId, t, d) {
   next.onclick = () => go(canvas.slide + 1);
   img.onclick = () => go(canvas.slide + 1);
   canvas.keys = (e) => {
-    if ($("doc-view").hidden || document.querySelector("dialog[open]") || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName ?? "")) return;
+    // Typing goes to the message box; with it empty, the arrows move through the slides.
+    const a = document.activeElement;
+    if ($("doc-view").hidden || document.querySelector("dialog[open]") || (/^(INPUT|TEXTAREA)$/.test(a?.tagName ?? "") && a.value)) return;
     const to = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, " ": 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 }[e.key];
     if (to) { e.preventDefault(); go(canvas.slide + to); }
     else if (e.key === "Home") { e.preventDefault(); go(0); }
@@ -527,17 +538,28 @@ function popMenu(acts, items, cls = "") {
     menu.append(b);
   }
   acts.append(menu);
+  // Esc closes the menu first; the next Esc closes the canvas.
+  const onKey = (e) => { if (e.key === "Escape" && menu.isConnected) { e.preventDefault(); e.stopImmediatePropagation(); menu.remove(); } };
+  addEventListener("keydown", onKey, true);
+  new MutationObserver((_, o) => { if (!menu.isConnected) { removeEventListener("keydown", onKey, true); o.disconnect(); } }).observe(acts, { childList: true });
   setTimeout(() => addEventListener("click", () => menu.remove(), { once: true }), 0);
   return menu;
 }
 
 function moreMenu(acts, agentId, t) {
-  const items = [
+  const items = [];
+  // In a narrow window these leave the bar for this menu.
+  const narrow = getComputedStyle(acts.querySelector(".act-wide") ?? acts).display === "none";
+  if (narrow) {
+    if (!Api.web) items.push(["Save to Mac", () => acts.querySelector(".save-btn")?.click()]);
+    if (t.can?.versions) items.push(["Versions", () => showVersions(acts, agentId, t)]);
+    items.push("-");
+  }
+  items.push(
     ["Copy a link to share", async () => {
       try { const r = await call("thing_share", { id: agentId, path: t.spec }); await navigator.clipboard.writeText(r.url); toast("Link copied", `Anyone with it can open ${t.name} for ${r.expires_in_days} days.`, "good"); }
       catch (e) { toast("Couldn't make a link", String(e), "error"); }
-    }, "Works for a week"],
-  ];
+    }, "Works for a week"]);
   if (t.text != null) items.push(["Copy its text", () => navigator.clipboard.writeText(t.text).then(() => toast("Copied", t.name))]);
   if (!Api.web && t.view === "slides" && canvas?.pages) items.push(["Present", () => presentSlides(canvas.pages, canvas.slide, t.name), "Full screen · F"]);
   items.push("-", ["Download", () => { const a = el("a"); a.href = furl(t.download); a.download = t.name; document.body.append(a); a.click(); a.remove(); }]);

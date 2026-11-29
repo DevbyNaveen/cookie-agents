@@ -1375,7 +1375,10 @@ a.doc-btn { display: inline-flex; align-items: center; text-decoration: none; co
 .thing-go svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .md-video { display: block; width: min(100%, 560px); max-height: 420px; border-radius: 14px; background: #000; margin: .3em 0 .7em; }
 
-.canvas-head .doc-pill { max-width: min(46%, 520px); }
+.canvas-head { justify-content: space-between; gap: 12px; padding: 14px 18px 8px 20px; }
+.canvas-head .doc-pill { flex: 0 1 auto; min-width: 0; max-width: none; }
+.canvas-head .canvas-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-head .canvas-acts { position: static; flex: none; }
 .canvas-kind { color: var(--text-3); font-size: 12.5px; font-weight: 450; white-space: nowrap; }
 .canvas-acts { gap: 6px; }
 .doc-more svg { width: 16px; height: 16px; }
@@ -1406,16 +1409,16 @@ a.doc-btn { display: inline-flex; align-items: center; text-decoration: none; co
 /* slides */
 .canvas-body.view-slides { padding: 0 0 92px; }
 .slides { flex: 1; min-height: 0; display: flex; gap: 0; }
-.slides-strip { flex: none; width: 168px; overflow-y: auto; padding: 8px 12px 24px 20px; display: flex; flex-direction: column; gap: 10px; }
+.slides-strip { position: relative; flex: none; width: 168px; overflow-y: auto; padding: 8px 12px 24px 20px; display: flex; flex-direction: column; gap: 10px; }
 .slides-thumb { position: relative; display: block; padding: 0; border-radius: 8px; overflow: hidden; border: 2px solid transparent; background: #fff; transition: border-color .15s; flex: none; }
 .slides-thumb img { display: block; width: 100%; aspect-ratio: auto 16 / 9; object-fit: contain; }
 .slides-thumb span { position: absolute; left: 6px; bottom: 4px; font-size: 11px; font-weight: 600; color: #fff; text-shadow: 0 1px 3px rgb(0 0 0 / .7); }
 .slides-thumb.on { border-color: var(--accent); }
 .slides-thumb:hover:not(.on) { border-color: var(--line-2); }
 .slides-main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 8px 24px 0 8px; }
-.slides-stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; }
-.slides-img { max-width: 100%; max-height: 100%; border-radius: 10px; background: #fff; box-shadow: 0 24px 60px -28px rgb(0 0 0 / .75), 0 0 0 1px rgb(0 0 0 / .06); cursor: pointer; user-select: none; }
-.slides-nav { position: absolute; top: 50%; translate: 0 -50%; opacity: 0; transition: opacity .2s; }
+.slides-stage { position: relative; flex: 1; min-height: 0; }
+.slides-img { position: absolute; inset: 0; margin: auto; max-width: 100%; max-height: 100%; border-radius: 10px; background: #fff; box-shadow: 0 24px 60px -28px rgb(0 0 0 / .75), 0 0 0 1px rgb(0 0 0 / .06); cursor: pointer; user-select: none; }
+.slides-nav { position: absolute; z-index: 1; top: 50%; translate: 0 -50%; opacity: 0; transition: opacity .2s; }
 .slides-stage:hover .slides-nav:not(:disabled) { opacity: 1; }
 .slides-nav.prev { left: 8px; rotate: -90deg; }
 .slides-nav.next { right: 8px; rotate: 90deg; }
@@ -1465,10 +1468,17 @@ a.doc-btn { display: inline-flex; align-items: center; text-decoration: none; co
 .code-lines code { display: block; padding: 0 16px 0 0; white-space: pre; }
 .code-lines.wrap code { white-space: pre-wrap; word-break: break-word; }
 .code-lines code::before { counter-increment: line; content: counter(line); display: inline-block; width: 52px; padding-right: 16px; text-align: right; color: var(--text-3); user-select: none; }
+@media (max-width: 1000px) {
+  .canvas-acts .act-wide { display: none; }
+  .canvas-kind { display: none; }
+  .slides { flex-direction: column; }
+  .slides-strip { order: 2; width: auto; flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 6px 20px 2px; gap: 8px; }
+  .slides-thumb { width: 104px; }
+  .slides-main { padding: 4px 20px 0; }
+}
 @media (max-width: 720px) {
   .slides-strip { display: none; }
   .canvas-acts .doc-btn { padding: 0 12px; }
-  .canvas-head .doc-pill { max-width: 40%; }
   .canvas-kind { display: none; }
 }
 
