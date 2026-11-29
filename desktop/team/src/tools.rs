@@ -116,6 +116,10 @@ pub(crate) fn for_agent(team: &Arc<Team>, rec: &AgentRecord, trigger: &Trigger, 
     if !outside_now(trigger) {
         out.push(crate::mandates::tool_for(team, &rec.id));
     }
+    // A sheet that keeps itself up to date from a connected database (`live`), with Apps on.
+    if !outside_now(trigger) && g.apps {
+        out.push(crate::live::tool_for(team, &rec.id));
+    }
     // Talking to anyone, by address: teammates, contacts, invited agents.
     if let Some(t) = crate::talk::message_tool(team, rec, trigger) {
         out.push(t);

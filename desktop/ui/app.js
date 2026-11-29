@@ -1513,6 +1513,8 @@ function onTeamEvent(ev) {
     case "step": {
       const job = live.get(ev.job);
       if (job) addStep(job, ev);
+      // Browsing: it can be watched live, and taken over.
+      if (job && /^browser_/.test(ev.name || "")) offerWatch(job, ev.agent);
       // A teammate this step talks to is working: its latest action shows under the step.
       for (const j of live.values()) for (const g of j.groups ?? []) for (const s of g.steps.values()) if (s.with === ev.agent && !s.end) { s.sub = ev.doing; paintGroup(g); }
       break;
@@ -1710,6 +1712,8 @@ function onTeamEvent(ev) {
         if (ev.status === "done" && job.acc) {
           hydrateMd(job.ui.reply, ev.agent);
           job.ui.row.append(actions(job.acc));
+          // Played back step by step: what it did and saw.
+          if (job.groups?.length) { const r = button("Replay", "quiet small replay-btn", () => openReplay(ev.agent, ev.job)); job.ui.row.querySelector(".msg-actions")?.append(r); }
           // Pages it made that the answer didn't already show.
           const shown = new Set([...job.ui.reply.querySelectorAll(".page-card .page-name, .thing-card .thing-name")].map((n) => n.textContent));
           const fresh = (ev.made || []).filter((p) => ![...shown].some((s) => p.endsWith(s)));
@@ -2563,6 +2567,8 @@ document.addEventListener("keydown", (e) => {
 
 $("more").onclick = () => { const open = $("more-menu").hidden; closePops(); $("more-menu").hidden = !open; };
 
+$("watch-live").onclick = () => { closePops(); if (current) openLive(current.id); };
+$("replay-jobs").onclick = () => { closePops(); if (current) pickReplay(current.id); };
 $("copy-chat").onclick = async () => {
   closePops();
   const text = [...$("log").querySelectorAll(".msg")].map((m) => (m.classList.contains("you") ? "You: " : m.classList.contains("file") ? "File: " : `${current.name}: `) + m.querySelector(".bubble, .file-chip").innerText).join("\n\n");

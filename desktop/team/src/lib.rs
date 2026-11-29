@@ -10,6 +10,9 @@ mod steps;
 mod threads;
 mod failover;
 pub mod council;
+pub mod decks;
+pub mod replay;
+pub mod live;
 pub mod receipts;
 pub mod twin;
 pub mod workflows;
@@ -310,6 +313,8 @@ impl Team {
         // Agents with their own Slack account.
         self.spawn_agent_slacks();
         self.spawn_computer_watch();
+        // Live sheets brought up to date on their schedules.
+        self.spawn_live();
         // Agents wake when their memory changes (with Enkeon connected).
         wake::spawn(self.clone());
         // Agents' browsers close when idle.

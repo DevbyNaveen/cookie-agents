@@ -44,6 +44,8 @@ tracing = "0.1"
 # PDFs given to an agent: their text and page count (`attach`). Already in the build through Parallax.
 # Sheets in the canvas: Excel and OpenDocument, read without running anything.
 calamine = { version = "0.30", features = ["dates"] }
+# Reading a deck's slides (a .pptx is a zip of XML).
+zip = { version = "2", default-features = false, features = ["deflate"] }
 lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 mail-auth = { version = "0.13", default-features = false, features = ["ring"] }

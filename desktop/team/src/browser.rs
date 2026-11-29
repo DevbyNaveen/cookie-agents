@@ -310,6 +310,8 @@ static SESSIONS: LazyLock<Mutex<HashMap<String, Arc<Mutex<Session>>>>> = LazyLoc
 static SIGNING_IN: LazyLock<std::sync::Mutex<HashMap<String, u32>>> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 /// What each agent's browser last showed it, by number: what an approval names is what Cookie saw, not what the agent says.
 static LAST_READ: LazyLock<std::sync::Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+/// Agents whose browser the person has taken over: their own browser tools wait until it is handed back.
+static TAKEN: LazyLock<std::sync::Mutex<HashSet<String>>> = LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
 
 /// What reading a page returns: numbered elements to act on, then the text.
 const READ_JS: &str = r#"(() => {
@@ -398,6 +400,9 @@ async fn launch(bin: &Path, profile: &Path, signed_in: HashSet<String>) -> Resul
 }
 
 async fn session(team: &Team, agent: &str) -> Result<Arc<Mutex<Session>>, String> {
+    if TAKEN.lock().unwrap().contains(agent) {
+        return Err("The person has taken over your browser and is using it now. Wait for them to hand it back, or do something else meanwhile.".into());
+    }
     if SIGNING_IN.lock().unwrap().contains_key(agent) {
         return Err("The person has this agent's browser open to sign in. Try again after they close it.".into());
     }
@@ -457,6 +462,10 @@ fn page_text(v: &Value) -> String {
 /// until the agent is sent elsewhere or the person approves a click.
 async fn read_page(agent: &str, s: &mut Session, work: Option<&Path>) -> Result<String, String> {
     let mut v = s.eval(READ_JS).await?;
+    // What the page looked like, kept with the job for its replay.
+    if let Some(agent_dir) = work.and_then(|w| w.parent()) {
+        snap(agent_dir, s, v["url"].as_str().unwrap_or("")).await;
+    }
     LAST_READ.lock().unwrap().insert(agent.to_string(), v["items"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(str::to_string)).collect());
     let stopped = {
         let mut g = s.gate.lock().unwrap();
@@ -502,6 +511,34 @@ fn seen(agent: &str, r: &Value) -> String {
         .filter(|n| *n > 0)
         .and_then(|n| LAST_READ.lock().unwrap().get(agent).and_then(|v| v.get(n as usize - 1).cloned()))
         .unwrap_or_else(|| format!("[{r}], which was not on the page it last read"))
+}
+
+/// The page as it is now, saved under the agent's current job (`replays/<job>/`), for its
+/// replay. A small JPEG; the oldest jobs' pictures go when there are many.
+async fn snap(agent_dir: &Path, s: &mut Session, url: &str) {
+    let running: Value = crate::util::read_json(&agent_dir.join("running.json"));
+    let Some(job) = running["job"].as_str().filter(|j| j.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) else { return };
+    let Ok(r) = s.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 55})).await else { return };
+    use base64::Engine as _;
+    let Ok(jpg) = base64::engine::general_purpose::STANDARD.decode(r["data"].as_str().unwrap_or("")) else { return };
+    let root = agent_dir.join("replays");
+    let dir = root.join(job);
+    if !dir.exists() {
+        // Keep the pictures of the last 40 jobs.
+        let mut old: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&root).into_iter().flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+        if old.len() >= 40 {
+            old.sort();
+            for (_, p) in old.iter().take(old.len() + 1 - 40) {
+                let _ = std::fs::remove_dir_all(p);
+            }
+        }
+    }
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let _ = std::fs::write(dir.join(format!("{at}.jpg")), jpg);
+    let _ = crate::util::append_jsonl(&dir.join("frames.jsonl"), &json!({"at": at, "url": url, "file": format!("{at}.jpg")}));
 }
 
 fn https_or_http(url: &str) -> Result<String, String> {
@@ -770,6 +807,79 @@ impl Team {
         ensure(self, "cookie").await.map(|_| ())
     }
 
+    /// The agent's browser as it is now, for the person to watch: a picture of the page, where it
+    /// is, and whether the person has it. Never starts a browser that isn't running.
+    pub async fn browser_live(&self, agent: &str) -> Value {
+        let taken = TAKEN.lock().unwrap().contains(agent);
+        let Some(s) = SESSIONS.lock().await.get(agent).cloned() else { return json!({"running": false, "taken": taken}) };
+        // While the agent is in the middle of an action, show the last picture rather than wait.
+        let Ok(mut s) = s.try_lock() else { return json!({"running": true, "busy": true, "taken": taken}) };
+        let shot = s.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 62})).await;
+        let page = s.eval("({url: location.href, title: document.title, w: innerWidth, h: innerHeight})").await.unwrap_or(Value::Null);
+        match shot {
+            Ok(r) => json!({"running": true, "taken": taken, "frame": r["data"], "url": page["url"], "title": page["title"], "w": page["w"], "h": page["h"]}),
+            Err(e) => json!({"running": true, "taken": taken, "error": e}),
+        }
+    }
+
+    /// The person takes the agent's browser (its own browser tools wait) or hands it back.
+    pub async fn browser_take(&self, agent: &str, on: bool) -> Result<Value, String> {
+        if on {
+            if !SESSIONS.lock().await.contains_key(agent) {
+                return Err("Its browser isn't open right now.".into());
+            }
+            TAKEN.lock().unwrap().insert(agent.to_string());
+        } else {
+            TAKEN.lock().unwrap().remove(agent);
+        }
+        Ok(json!({"taken": on}))
+    }
+
+    /// The person's own input in the agent's browser while they have it: a click, a scroll,
+    /// typing, a key, going to an address, back. Only while taken over.
+    pub async fn browser_input(&self, agent: &str, ev: &Value) -> Result<Value, String> {
+        if !TAKEN.lock().unwrap().contains(agent) {
+            return Err("Take over the browser first.".into());
+        }
+        let s = SESSIONS.lock().await.get(agent).cloned().ok_or("Its browser closed.")?;
+        let mut s = s.lock().await;
+        let (x, y) = (ev["x"].as_f64().unwrap_or(0.0), ev["y"].as_f64().unwrap_or(0.0));
+        match ev["type"].as_str().unwrap_or("") {
+            "click" => click_at(&mut s, x, y).await?,
+            "scroll" => {
+                s.call("Input.dispatchMouseEvent", json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": ev["dx"].as_f64().unwrap_or(0.0), "deltaY": ev["dy"].as_f64().unwrap_or(0.0)})).await?;
+            }
+            "text" => {
+                s.call("Input.insertText", json!({"text": ev["text"].as_str().unwrap_or("")})).await?;
+            }
+            "key" => {
+                let key = ev["key"].as_str().unwrap_or("");
+                let code = match key { "Enter" => 13, "Backspace" => 8, "Tab" => 9, "Escape" => 27, "ArrowLeft" => 37, "ArrowUp" => 38, "ArrowRight" => 39, "ArrowDown" => 40, "Delete" => 46, "PageUp" => 33, "PageDown" => 34, "Home" => 36, "End" => 35, _ => return Err(format!("Cookie doesn't send the {key} key.")) };
+                for kind in ["keyDown", "keyUp"] {
+                    let text = if kind == "keyDown" && key == "Enter" { "\r" } else { "" };
+                    s.call("Input.dispatchKeyEvent", json!({"type": kind, "key": key, "code": key, "windowsVirtualKeyCode": code, "text": text})).await?;
+                }
+            }
+            "navigate" => {
+                let url = https_or_http(ev["url"].as_str().unwrap_or(""))?;
+                // The person sent it there: that site, and no other, is where it may now go.
+                {
+                    let mut g = s.gate.lock().unwrap();
+                    g.site = host_of(&url).map(|h| site_of(&h));
+                    g.free = false;
+                }
+                s.call("Page.navigate", json!({"url": url})).await?;
+                s.settle().await;
+            }
+            "back" => {
+                s.eval("history.back()").await?;
+                s.settle().await;
+            }
+            other => return Err(format!("Cookie doesn't send `{other}`.")),
+        }
+        Ok(json!({"ok": true}))
+    }
+
     pub async fn browser_view(&self, agent: &str) -> Value {
         let p = profile_dir(self, agent);
         let running = SESSIONS.lock().await.contains_key(agent);
@@ -965,6 +1075,47 @@ mod tests {
         click_at(&mut s, x, y).await.unwrap();
         assert_eq!(s.eval("document.title").await.unwrap(), json!("clicked"));
         let _ = s.child.kill().await;
+    }
+
+    /// Watching and taking over a real Chrome: frames while the agent has it, the person's own
+    /// click and typing while they have it (the agent's tools wait), handed back, and the pages
+    /// it read kept with its job for the replay.
+    #[tokio::test]
+    async fn the_person_watches_takes_over_and_hands_back() {
+        if chrome().is_none() || std::env::var("COOKIE_BROWSER_TESTS").is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let team = Team::open(dir.path()).unwrap();
+        let agent = "watched";
+        std::fs::create_dir_all(team.paths.agent(agent)).unwrap();
+        crate::util::write_json(&team.paths.agent(agent).join("running.json"), &json!({"job": "job-1"})).unwrap();
+        assert_eq!(team.browser_live(agent).await["running"], false, "watching never starts a browser");
+        let s = Arc::new(Mutex::new(launch(&chrome().unwrap(), &profile_dir(&team, agent), HashSet::new()).await.unwrap()));
+        SESSIONS.lock().await.insert(agent.into(), s.clone());
+        {
+            let mut g = s.lock().await;
+            let page = "data:text/html,<title>Form</title><input id=q autofocus><button onclick=\"document.title='sent:'+q.value\" style=\"position:fixed;left:10px;top:60px;width:120px;height:40px\">Send</button>";
+            g.call("Page.navigate", json!({"url": page})).await.unwrap();
+            g.settle().await;
+            read_page(agent, &mut g, Some(&team.paths.work(agent))).await.unwrap();
+        }
+        let live = team.browser_live(agent).await;
+        assert_eq!(live["running"], true);
+        assert!(live["frame"].as_str().unwrap().len() > 1000, "a picture of the page");
+        assert_eq!(live["title"], "Form");
+        let frames = std::fs::read_dir(team.paths.agent(agent).join("replays/job-1")).unwrap().count();
+        assert!(frames >= 2, "the page it read is kept for the replay (a picture and its index)");
+        assert!(team.browser_input(agent, &json!({"type": "text", "text": "x"})).await.is_err(), "not without taking over");
+        team.browser_take(agent, true).await.unwrap();
+        assert!(session(&team, agent).await.err().unwrap().contains("taken over"), "the agent's own tools wait");
+        team.browser_input(agent, &json!({"type": "text", "text": "hello"})).await.unwrap();
+        team.browser_input(agent, &json!({"type": "click", "x": 70, "y": 80})).await.unwrap();
+        assert_eq!(s.lock().await.eval("document.title").await.unwrap(), json!("sent:hello"));
+        assert_eq!(team.browser_live(agent).await["taken"], true);
+        team.browser_take(agent, false).await.unwrap();
+        assert!(session(&team, agent).await.is_ok(), "handed back");
+        close(agent).await;
     }
 }
 

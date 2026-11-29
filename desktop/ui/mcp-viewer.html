@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cookie</title>
+<style>
+  :root { --bg: #ffffff; --raise: #f4f2ef; --line: #e6e2dc; --text: #1d1b19; --text-2: #5f5a54; --accent: #b9662f; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #141414; --raise: #1f1f1f; --line: #2a2a2a; --text: #ededeb; --text-2: #a3a29e; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  header .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  header .kind { color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
+  header a { color: var(--accent); text-decoration: none; font-size: 13px; font-weight: 550; white-space: nowrap; }
+  main { padding: 14px; }
+  .stage { position: relative; aspect-ratio: 16 / 9; background: var(--raise); border-radius: 10px; overflow: hidden; display: grid; place-items: center; }
+  .stage img { max-width: 100%; max-height: 100%; display: block; }
+  .bar { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; color: var(--text-2); font-size: 13px; }
+  .bar button { border: 1px solid var(--line); background: var(--raise); color: var(--text); border-radius: 8px; padding: 5px 12px; font: inherit; cursor: pointer; }
+  .bar button:disabled { opacity: .4; cursor: default; }
+  .strip { display: flex; gap: 8px; overflow-x: auto; margin-top: 10px; padding-bottom: 4px; }
+  .strip img { height: 54px; border-radius: 5px; border: 2px solid transparent; cursor: pointer; flex: none; background: #fff; }
+  .strip img.on { border-color: var(--accent); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { position: sticky; top: 0; background: var(--raise); }
+  .scroll { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+  pre { white-space: pre-wrap; word-break: break-word; font: 12.5px/1.6 ui-monospace, Menlo, monospace; margin: 0; max-height: 520px; overflow: auto; }
+  video, audio, .pic { width: 100%; border-radius: 10px; display: block; }
+  .empty { color: var(--text-2); padding: 40px 0; text-align: center; }
+</style>
+</head>
+<body>
+<header><span class="name" id="name">Opening…</span><span class="kind" id="kind"></span><a id="open" href="#" target="_blank" rel="noopener" hidden>Open</a></header>
+<main id="main"><p class="empty">Waiting for the file…</p></main>
+<script>
+// What the host gives: ChatGPT (window.openai.toolOutput) or an MCP Apps host (ui/notifications/tool-result).
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, text) => { const n = document.createElement(tag); Object.assign(n, attrs); if (text != null) n.textContent = text; return n; };
+let shown = false;
+function show(d) {
+  if (!d || !d.view || shown && d === window.__last) return;
+  shown = true; window.__last = d;
+  $("name").textContent = d.name || "File";
+  $("kind").textContent = [d.view, d.summary].filter(Boolean).join(" · ");
+  if (d.download) { $("open").href = d.download; $("open").hidden = false; }
+  const main = $("main");
+  main.replaceChildren();
+  if (d.pages && d.pages.length) {
+    let i = 0;
+    const stage = el("div", { className: "stage" }), img = el("img", { alt: "" });
+    stage.append(img);
+    const count = el("span"), prev = el("button", {}, "Previous"), next = el("button", {}, "Next");
+    const strip = el("div", { className: "strip" });
+    const thumbs = d.pages.map((u, j) => { const t = el("img", { src: u, alt: `Page ${j + 1}`, loading: "lazy" }); t.onclick = () => go(j); return t; });
+    strip.append(...thumbs);
+    const go = (j) => { i = Math.max(0, Math.min(d.pages.length - 1, j)); img.src = d.pages[i]; count.textContent = `${i + 1} of ${d.pages.length}`; prev.disabled = i === 0; next.disabled = i === d.pages.length - 1; thumbs.forEach((t, k) => t.classList.toggle("on", k === i)); thumbs[i].scrollIntoView({ block: "nearest", inline: "nearest" }); };
+    prev.onclick = () => go(i - 1); next.onclick = () => go(i + 1); img.onclick = () => go(i + 1);
+    addEventListener("keydown", (e) => { if (e.key === "ArrowRight") go(i + 1); if (e.key === "ArrowLeft") go(i - 1); });
+    const bar = el("div", { className: "bar" }); const nav = el("div"); nav.append(prev, " ", next); bar.append(count, nav);
+    main.append(stage, bar, strip); go(0);
+  } else if (d.view === "image") {
+    main.append(el("img", { className: "pic", src: d.url, alt: d.name }));
+  } else if (d.view === "video") {
+    main.append(el("video", { src: d.url, controls: true, playsInline: true, preload: "metadata" }));
+  } else if (d.view === "audio") {
+    main.append(el("audio", { src: d.url, controls: true, preload: "metadata" }));
+  } else if (d.table && d.table.rows) {
+    const [head, ...rows] = d.table.rows;
+    const t = el("table"), th = el("tr");
+    (head || []).forEach((h) => th.append(el("th", {}, h)));
+    const thead = el("thead"); thead.append(th); t.append(thead);
+    const tb = el("tbody");
+    rows.forEach((r) => { const tr = el("tr"); r.forEach((c) => tr.append(el("td", {}, c))); tb.append(tr); });
+    t.append(tb);
+    const box = el("div", { className: "scroll" }); box.append(t); main.append(box);
+    if (d.table.total_rows > rows.length + 1) main.append(el("p", { className: "empty" }, `${rows.length} of ${d.table.total_rows} rows shown`));
+  } else if (d.text != null) {
+    main.append(el("pre", {}, d.text));
+  } else {
+    main.append(el("p", { className: "empty" }, "This kind of file opens in its own app: use Open."));
+  }
+  try { window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: document.body.scrollHeight } }, "*"); } catch {}
+}
+// ChatGPT's Apps SDK.
+if (window.openai && window.openai.toolOutput) show(window.openai.toolOutput);
+addEventListener("openai:set_globals", () => show(window.openai && window.openai.toolOutput));
+// MCP Apps: introduce ourselves, then take the tool's result when the host sends it.
+addEventListener("message", (e) => {
+  const m = e.data;
+  if (!m || typeof m !== "object") return;
+  const p = m.params || {};
+  if (m.method === "ui/notifications/tool-result") show(p.structuredContent || (p.result && p.result.structuredContent));
+  if (m.method === "ui/notifications/tool-input") $("name").textContent = (p.arguments && p.arguments.path) || "Opening…";
+});
+try { window.parent.postMessage({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { appInfo: { name: "Cookie viewer", version: "1" }, appCapabilities: {} } }, "*"); } catch {}
+</script>
+</body>
+</html>

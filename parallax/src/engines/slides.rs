@@ -28,6 +28,18 @@ const MAX_SLIDES: usize = 80;
 
 pub struct Slides;
 
+/// Where a made deck keeps the deck it was made from: `.<file>.deck.json` beside it (hidden), so
+/// it can be opened and changed as a deck later, not only as a drawing.
+pub fn source_path(made: &Path) -> Option<PathBuf> {
+    let name = made.file_name()?.to_string_lossy();
+    Some(made.with_file_name(format!(".{name}.deck.json")))
+}
+
+fn keep_source(made: &Path, deck: &Value) -> Result<(), String> {
+    let p = source_path(made).ok_or("No file name.")?;
+    std::fs::write(&p, serde_json::to_vec_pretty(deck).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
 /// A deck checked before anything is made: layouts known, text present, images in the world.
 pub fn check_deck(ctx: &Ctx, deck: &Value) -> Result<Value, String> {
     let slides = deck["slides"].as_array().ok_or("A deck has `slides`: a list of slides.")?;
@@ -265,11 +277,13 @@ impl Engine for Slides {
                 std::fs::write(&deck_file, deck.to_string()).map_err(|e| e.to_string())?;
                 std::fs::write(&script, PPTX_SCRIPT).map_err(|e| e.to_string())?;
                 let n = super::run(&py.to_string_lossy(), &[&script.to_string_lossy(), &deck_file.to_string_lossy(), &to.to_string_lossy()], &ctx.files).await?;
+                keep_source(&to, &args["deck"])?;
                 Ok(json!({"written": to_rel, "slides": n.trim().parse::<usize>().unwrap_or(0)}))
             }
             "html" => {
                 let deck = check_deck(ctx, &args["deck"])?;
                 std::fs::write(&to, html_deck(&deck)).map_err(|e| e.to_string())?;
+                keep_source(&to, &args["deck"])?;
                 Ok(json!({"written": to_rel, "slides": deck["slides"].as_array().map(|a| a.len()).unwrap_or(0)}))
             }
             "pdf" => {

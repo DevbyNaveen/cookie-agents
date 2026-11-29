@@ -84,6 +84,9 @@ pub struct Link {
     pub p: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r: bool,
+    /// Something kept with a job (`replay`: its browser pictures), under the agent's own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k: Option<String>,
     /// Expires (epoch seconds).
     pub e: u64,
 }
@@ -185,7 +188,12 @@ impl Team {
             Ok(l) => l,
             Err(e) => return Served::error(403, &e),
         };
-        let real = if link.r {
+        let real = if link.k.as_deref() == Some("replay") {
+            match crate::util::inside(&self.paths.agent(&link.a).join("replays"), &link.p) {
+                Some(p) => p,
+                None => return Served::error(404, "Not found."),
+            }
+        } else if link.r {
             match crate::util::inside(&self.drawings(&link.a), &link.p) {
                 Some(p) => p,
                 None => return Served::error(404, "Not found."),
@@ -238,11 +246,16 @@ impl Team {
 
     /// A link to look at a file, `secs` long.
     pub fn file_link(&self, agent: &str, spec: &str, secs: u64) -> Result<String, String> {
-        url_for(self, &Link { a: agent.into(), p: spec.into(), r: false, e: crate::util::now() + secs })
+        url_for(self, &Link { a: agent.into(), p: spec.into(), r: false, k: None, e: crate::util::now() + secs })
     }
 
     fn drawing_link(&self, agent: &str, rel: &str) -> Result<String, String> {
-        url_for(self, &Link { a: agent.into(), p: rel.into(), r: true, e: crate::util::now() + VIEW_SECS })
+        url_for(self, &Link { a: agent.into(), p: rel.into(), r: true, k: None, e: crate::util::now() + VIEW_SECS })
+    }
+
+    /// A link to something kept with a job (its replay's pictures).
+    pub(crate) fn replay_link(&self, agent: &str, rel: &str) -> Result<String, String> {
+        url_for(self, &Link { a: agent.into(), p: rel.into(), r: false, k: Some("replay".into()), e: crate::util::now() + VIEW_SECS })
     }
 }
 
@@ -379,7 +392,9 @@ impl Team {
                 "poster": view == "video" && program(&["ffmpeg"]).is_some(),
                 "thumb": matches!(view, "image") || ((office(&real) || view == "pdf" || view == "video") && (program(&["pdftoppm"]).is_some() || abilities()["quicklook"] == true)),
                 "versions": world.is_some(),
+                "deck": world.is_some() && matches!(view, "slides" | "web") && (real.extension().is_some_and(|e| e.eq_ignore_ascii_case("pptx")) || parallax::engines::slides::source_path(&real).is_some_and(|p| p.is_file()) || view == "slides"),
             },
+            "live": self.live_of(agent, &real).map(|l| json!({"id": l.id, "every_minutes": l.every_minutes, "last_ok": l.last_ok, "last_error": l.last_error, "rows": l.rows, "sql": l.sql})),
         }))
     }
 
@@ -700,7 +715,69 @@ impl Team {
             let vspec = format!("world:{id}@{n}/{rel}");
             out.push(json!({"checkpoint": n, "at": e.at, "what": e.what, "spec": vspec, "url": self.file_link(agent, &vspec, VIEW_SECS)?}));
         }
+        // The same file in the world's copies (forks, branches) and in the world it was copied from.
+        let here = px.worlds.get(id).ok();
+        for w in px.worlds.list() {
+            let related = w.owner == agent && w.id != id && (w.parent.as_deref() == Some(id) || here.as_ref().and_then(|h| h.parent.as_deref()) == Some(w.id.as_str()));
+            if !related {
+                continue;
+            }
+            let Ok(base) = px.worlds.files(&w.id) else { continue };
+            let Some(other) = crate::util::inside(&base, rel).filter(|p| p.is_file()) else { continue };
+            let Some(d) = digest(&other) else { continue };
+            if seen.contains(&d) {
+                continue;
+            }
+            seen.push(d);
+            let ospec = format!("world:{}/{rel}", w.id);
+            let at = std::fs::metadata(&other).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+            let what = if w.parent.as_deref() == Some(id) { format!("In the copy “{}”", w.name) } else { format!("In “{}”, where this was copied from", w.name) };
+            out.push(json!({"checkpoint": null, "branch": w.id, "at": at, "what": what, "spec": ospec, "url": self.file_link(agent, &ospec, VIEW_SECS)?}));
+        }
         Ok(json!({"versions": out}))
+    }
+
+    /// Two versions side by side: what the viewer needs to show them together and mark what
+    /// changed. Pages (slides, PDFs, documents) come with a fingerprint each, so a changed slide
+    /// is found without anyone looking; sheets come as rows, text as text, pictures as links.
+    pub async fn compare_versions(&self, agent: &str, a: &str, b: &str) -> Result<Value, String> {
+        let (ta, tb) = (self.thing(agent, a)?, self.thing(agent, b)?);
+        let view = ta["view"].as_str().unwrap_or("file").to_string();
+        let side = |t: &Value| json!({"spec": t["spec"], "name": t["name"], "url": t["url"], "size": t["size"], "modified": t["modified"], "text": t["text"]});
+        let mut out = json!({"view": view, "a": side(&ta), "b": side(&tb)});
+        match view.as_str() {
+            "slides" | "pdf" | "document" => {
+                for (key, spec) in [("a", a), ("b", b)] {
+                    let d = self.draw(agent, spec, "pages").await?;
+                    let real = self.chat_file_path(agent, spec)?;
+                    let stamp = self.page_prints(agent, &real)?;
+                    out[key]["pages"] = d["pages"].clone();
+                    out[key]["prints"] = json!(stamp);
+                }
+            }
+            "sheet" => {
+                out["a"]["table"] = self.draw(agent, a, "table").await?;
+                out["b"]["table"] = self.draw(agent, b, "table").await?;
+            }
+            _ => {}
+        }
+        Ok(out)
+    }
+
+    /// A fingerprint of each drawn page of a file (its PNG's SHA-256, short), in order.
+    fn page_prints(&self, agent: &str, real: &Path) -> Result<Vec<String>, String> {
+        let meta = std::fs::metadata(real).map_err(|e| e.to_string())?;
+        let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+        let h = Sha256::digest(format!("{}\n{}\n{modified}", real.display(), meta.len()).as_bytes());
+        let stamp: String = h.iter().take(12).map(|b| format!("{b:02x}")).collect();
+        let dir = self.drawings(agent).join(stamp).join("pages");
+        let mut pages: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten().filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let k = n.strip_prefix("p-")?.strip_suffix(".png")?.parse::<u32>().ok()?;
+            Some((k, e.path()))
+        }).collect();
+        pages.sort_by_key(|(k, _)| *k);
+        Ok(pages.into_iter().map(|(_, p)| std::fs::read(&p).map(|b| Sha256::digest(&b).iter().take(8).map(|x| format!("{x:02x}")).collect()).unwrap_or_default()).collect())
     }
 
     /// Put back how a file was at checkpoint `n`: the present is kept first as a checkpoint, so
@@ -740,7 +817,7 @@ mod tests {
     #[test]
     fn a_link_opens_only_as_signed_and_only_until_it_ends() {
         let (_d, t) = team();
-        let link = Link { a: "anna".into(), p: "/x/deck.pptx".into(), r: false, e: 2_000 };
+        let link = Link { a: "anna".into(), p: "/x/deck.pptx".into(), r: false, k: None, e: 2_000 };
         let tok = sign(&t, &link).unwrap();
         assert_eq!(verify(&t, &tok, 1_000).unwrap(), link);
         assert!(verify(&t, &tok, 2_001).unwrap_err().contains("expired"));
@@ -851,6 +928,13 @@ mod tests {
         // Restoring kept the present: rewinding to it brings v2 back.
         px.worlds.rewind(&w.id, r["undo_checkpoint"].as_u64().unwrap()).unwrap();
         assert_eq!(std::fs::read_to_string(files.join("deck.md")).unwrap(), "v2");
+        // A copy of the world (a fork) with its own version of the file: listed beside the checkpoints.
+        let fork = px.worlds.fork(&w.id, Some("bolder")).unwrap();
+        std::fs::write(px.worlds.files(&fork.id).unwrap().join("deck.md"), "v3 bolder").unwrap();
+        let v = t.versions("anna", &format!("world:{}/deck.md", w.id)).unwrap();
+        let branch = v["versions"].as_array().unwrap().iter().find(|x| x["branch"].is_string()).expect("the fork's version");
+        assert!(branch["what"].as_str().unwrap().contains("bolder"));
+        assert_eq!(t.thing("anna", branch["spec"].as_str().unwrap()).unwrap()["text"], "v3 bolder");
         let made = t.made_since("anna", 0);
         assert!(made.iter().any(|m| m == &format!("world:{}/deck.md", w.id)), "{made:?}");
     }

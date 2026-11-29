@@ -51,8 +51,25 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}},
         {"name": "stop_agent", "description": "Stop what one agent is doing now.",
          "inputSchema": {"type": "object", "properties": {"agent": {"type": "string"}}, "required": ["agent"]},
-         "annotations": {"destructiveHint": false, "idempotentHint": true}}
+         "annotations": {"destructiveHint": false, "idempotentHint": true}},
+        {"name": "list_made", "description": "What one of the person's agents made: its decks, documents, sheets, pictures, videos and pages, newest first, with the path to show each.",
+         "inputSchema": {"type": "object", "properties": {"agent": {"type": "string"}}, "required": ["agent"]},
+         "annotations": {"readOnlyHint": true}},
+        {"name": "show_file", "description": "Show something an agent made, drawn for what it is (slides to flip through, a document's pages, a sheet, a picture, a video, a page), right in this conversation. Use list_made for the path.",
+         "inputSchema": {"type": "object", "properties": {"agent": {"type": "string"}, "path": {"type": "string", "description": "as list_made gives it"}}, "required": ["agent", "path"]},
+         "annotations": {"readOnlyHint": true},
+         "_meta": {"ui": {"resourceUri": VIEWER_URI}, "openai/outputTemplate": VIEWER_URI, "openai/toolInvocation/invoking": "Opening it…", "openai/toolInvocation/invoked": "Here it is"}}
     ])
+}
+
+/// The viewer other apps draw a shown file with (MCP Apps, and ChatGPT's Apps SDK).
+const VIEWER_URI: &str = "ui://cookie/viewer.html";
+const VIEWER_HTML: &str = include_str!("../../ui/mcp-viewer.html");
+
+/// Where links to the team's files are opened from outside: its public address, else this computer's.
+async fn public_base(team: &Team) -> String {
+    let s = team.settings().await.server;
+    s.public_url.unwrap_or_else(|| format!("http://127.0.0.1:{}", s.port)).trim_end_matches('/').to_string()
 }
 
 fn text_result(text: impl Into<String>) -> Value {
@@ -71,19 +88,57 @@ pub async fn handle(team: &Arc<Team>, msg: &Value, client: &str) -> Option<Value
     let result = match method {
         "initialize" => Ok(json!({
             "protocolVersion": PROTOCOL,
-            "capabilities": {"tools": {"listChanged": false}},
+            "capabilities": {"tools": {"listChanged": false}, "resources": {"listChanged": false}},
             "serverInfo": {"name": "cookie", "title": "Cookie", "version": env!("CARGO_PKG_VERSION")},
             "instructions": "The person's Cookie agents. Ask one with ask_agent; read what waits on the person with waiting_on_person. You can't approve anything: the person does, in Cookie."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
         "tools/call" => Ok(call(team, msg["params"]["name"].as_str().unwrap_or(""), &msg["params"]["arguments"], client).await),
+        "resources/list" => Ok(json!({"resources": [{"uri": VIEWER_URI, "name": "Cookie viewer", "description": "Shows a file a Cookie agent made.", "mimeType": "text/html;profile=mcp-app"}]})),
+        "resources/read" if msg["params"]["uri"] == VIEWER_URI => {
+            let origin = public_base(team).await;
+            Ok(json!({"contents": [{"uri": VIEWER_URI, "mimeType": "text/html;profile=mcp-app", "text": VIEWER_HTML,
+                "_meta": {"ui": {"csp": {"resourceDomains": [origin], "connectDomains": [origin]}, "prefersBorder": true},
+                          "openai/widgetCSP": {"resource_domains": [origin], "connect_domains": [origin]}, "openai/widgetDescription": "A file a Cookie agent made, drawn for what it is."}}]}))
+        }
+        "resources/read" => Err(json!({"code": -32602, "message": "Cookie has no such resource."})),
         other => Err(json!({"code": -32601, "message": format!("Cookie doesn't offer `{other}`.")})),
     };
     Some(match result {
         Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
         Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
     })
+}
+
+/// A file as another app's viewer needs it: absolute links (an hour long) to it and to its
+/// drawn pages, a sheet's rows, a page's text.
+async fn shown(team: &Arc<Team>, agent: &str, path: &str) -> Result<Value, String> {
+    let t = team.thing(agent, path)?;
+    let base = public_base(team).await;
+    let abs = |u: &Value| u.as_str().map(|u| format!("{base}{u}")).unwrap_or_default();
+    let view = t["view"].as_str().unwrap_or("file").to_string();
+    let mut out = json!({"name": t["name"], "view": view, "size": t["size"], "url": abs(&t["url"]), "download": abs(&t["download"])});
+    let mut summary = crate::util::human_size(t["size"].as_u64().unwrap_or(0));
+    match view.as_str() {
+        "slides" | "pdf" | "document" if t["can"]["pages"] == true => {
+            let d = team.draw(agent, path, "pages").await?;
+            let pages: Vec<String> = d["pages"].as_array().into_iter().flatten().map(&abs).collect();
+            summary = format!("{} page{}", pages.len(), if pages.len() == 1 { "" } else { "s" });
+            out["pages"] = json!(pages);
+        }
+        "sheet" => {
+            let d = team.draw(agent, path, "table").await?;
+            if let Some(s) = d["sheets"].get(0) {
+                summary = format!("{} rows", s["total_rows"]);
+                out["table"] = json!({"name": s["name"], "rows": s["rows"].as_array().map(|r| r.iter().take(200).cloned().collect::<Vec<_>>()), "total_rows": s["total_rows"]});
+            }
+        }
+        "page" | "code" | "text" | "web" => out["text"] = json!(t["text"].as_str().map(|x| crate::util::clip(x, 40_000))),
+        _ => {}
+    }
+    out["summary"] = json!(summary);
+    Ok(out)
 }
 
 /// An agent named by name or `@address`.
@@ -127,6 +182,28 @@ async fn call(team: &Arc<Team>, name: &str, args: &Value, client: &str) -> Value
             match tokio::time::timeout(Duration::from_secs(wait), rx).await {
                 Ok(Ok(done)) => job_result(&a.name, &done),
                 _ => text_result(format!("{} is still working. Read it later with get_job (agent: {}, job: {job}).", a.name, a.name)),
+            }
+        }
+        "list_made" => {
+            let Some(a) = find_agent(team, &s("agent")).await else { return error_result("No such agent. list_agents names them.") };
+            match team.agent_files(&a.id).await {
+                Ok(v) => {
+                    let files: Vec<Value> = v["files"].as_array().into_iter().flatten().filter(|f| !matches!(f["kind"].as_str(), Some("other") | Some("archive"))).take(40).map(|f| json!({"name": f["name"], "path": f["path"], "kind": f["kind"], "size": f["size"]})).collect();
+                    text_result(serde_json::to_string_pretty(&files).unwrap_or_default())
+                }
+                Err(e) => error_result(e),
+            }
+        }
+        "show_file" => {
+            let Some(a) = find_agent(team, &s("agent")).await else { return error_result("No such agent. list_agents names them.") };
+            match shown(team, &a.id, &s("path")).await {
+                Ok(content) => json!({
+                    "content": [{"type": "text", "text": format!("{} by {}: {} ({}).", content["name"].as_str().unwrap_or(""), a.name, content["view"].as_str().unwrap_or("file"), content["summary"].as_str().unwrap_or(""))}],
+                    "structuredContent": content,
+                    "_meta": {"ui": {"resourceUri": VIEWER_URI}, "openai/outputTemplate": VIEWER_URI},
+                    "isError": false
+                }),
+                Err(e) => error_result(e),
             }
         }
         "get_job" => {
@@ -258,12 +335,44 @@ mod tests {
         assert!(handle(&team, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), "x").await.is_none(), "a notification gets no answer");
         let list = handle(&team, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), "x").await.unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(names, ["list_agents", "ask_agent", "get_job", "recent_messages", "waiting_on_person", "stop_agent"]);
+        assert_eq!(names, ["list_agents", "ask_agent", "get_job", "recent_messages", "waiting_on_person", "stop_agent", "list_made", "show_file"]);
         for never in ["approve", "answer", "delete", "settings", "key"] {
             assert!(names.iter().all(|n| !n.contains(never)), "no tool to {never}: those stay the person's");
         }
-        let unknown = handle(&team, &json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list"}), "x").await.unwrap();
+        let unknown = handle(&team, &json!({"jsonrpc": "2.0", "id": 3, "method": "prompts/list"}), "x").await.unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Other apps show what an agent made: the tool names its viewer (MCP Apps and ChatGPT's
+    /// Apps SDK), the viewer is served with the team's address allowed, and the result carries
+    /// the file drawn for what it is, with links that open it.
+    #[tokio::test]
+    async fn other_apps_show_what_an_agent_made() {
+        let (team, dir) = team().await;
+        let list = handle(&team, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), "x").await.unwrap();
+        let show = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "show_file").unwrap().clone();
+        assert_eq!(show["_meta"]["ui"]["resourceUri"], VIEWER_URI);
+        assert_eq!(show["_meta"]["openai/outputTemplate"], VIEWER_URI);
+        let res = handle(&team, &json!({"jsonrpc": "2.0", "id": 2, "method": "resources/list"}), "x").await.unwrap();
+        assert_eq!(res["result"]["resources"][0]["mimeType"], "text/html;profile=mcp-app");
+        let read = handle(&team, &json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": VIEWER_URI}}), "x").await.unwrap();
+        let c = &read["result"]["contents"][0];
+        assert!(c["text"].as_str().unwrap().contains("ui/notifications/tool-result"));
+        assert!(c["_meta"]["ui"]["csp"]["resourceDomains"][0].as_str().unwrap().starts_with("http"));
+        std::fs::create_dir_all(team.paths.work("w")).unwrap();
+        std::fs::write(team.paths.work("w").join("post.md"), "# Launch\n\nWe ship Friday.").unwrap();
+        let made = handle(&team, &json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "list_made", "arguments": {"agent": "Writing Desk"}}}), "x").await.unwrap();
+        assert!(made["result"]["content"][0]["text"].as_str().unwrap().contains("post.md"));
+        let r = handle(&team, &json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "show_file", "arguments": {"agent": "Writing Desk", "path": "post.md"}}}), "x").await.unwrap();
+        let sc = &r["result"]["structuredContent"];
+        assert_eq!(sc["view"], "page");
+        assert!(sc["text"].as_str().unwrap().contains("We ship Friday"));
+        let url = sc["url"].as_str().unwrap();
+        assert!(url.starts_with("http://127.0.0.1:") && url.contains("/f/"), "{url}");
+        let token = url.split("/f/").nth(1).unwrap();
+        assert_eq!(team.serve_link(token, None, false).status, 200, "the link opens the file");
+        assert_eq!(r["result"]["_meta"]["openai/outputTemplate"], VIEWER_URI);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

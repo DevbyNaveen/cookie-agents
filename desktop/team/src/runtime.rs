@@ -296,6 +296,8 @@ impl Team {
             .always_ask(crate::goals::SET_TOOL)
             // A mandate is the person's to give, its whole scope in front of them (`mandates`).
             .always_ask(crate::mandates::PROPOSE_TOOL)
+            // A standing query on the company's data: the person agrees to it, query and schedule, once (`live`).
+            .always_ask(crate::live::MAKE_TOOL)
             // Money, machines and calls: the person's yes every time, whatever trust was earned (`services`).
             .always_ask(crate::services::ACT_TOOL)
             .always_ask(crate::services::CALL_TOOL)

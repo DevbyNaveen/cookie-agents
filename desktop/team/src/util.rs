@@ -88,6 +88,15 @@ pub fn write_jsonl<T: Serialize>(path: &Path, items: &[T]) -> Result<(), String>
 }
 
 /// Shorten text to `max` characters on a character boundary, marking the cut.
+/// A size as a person reads it: 940 B, 12.4 KB, 3.1 MB.
+pub fn human_size(b: u64) -> String {
+    match b {
+        0..=1023 => format!("{b} B"),
+        1024..=1_048_575 => format!("{:.1} KB", b as f64 / 1024.0),
+        _ => format!("{:.1} MB", b as f64 / 1_048_576.0),
+    }
+}
+
 pub fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
