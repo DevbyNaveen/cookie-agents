@@ -287,7 +287,7 @@ function slidesViewer(body, agentId, t, d) {
   const thumbs = pages.map((u, i) => {
     const b = el("button", "slides-thumb");
     b.type = "button";
-    const ti = el("img"); ti.loading = "lazy"; ti.alt = `Slide ${i + 1}`; ti.src = furl(u);
+    const ti = el("img"); ti.loading = i < 12 ? "eager" : "lazy"; ti.alt = `Slide ${i + 1}`; ti.src = furl(u);
     b.append(ti, el("span", null, String(i + 1)));
     b.onclick = () => go(i);
     return b;

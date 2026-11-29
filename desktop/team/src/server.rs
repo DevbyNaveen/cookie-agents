@@ -124,6 +124,7 @@ pub fn router(team: Arc<Team>) -> Router {
         .route("/made.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_MADE) }))
         .route("/canvas.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_CANVAS) }))
         .route("/enkeon-logo.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], UI_ENKEON_LOGO) }))
+        .route("/favicon.ico", get(|| async { ([(header::CONTENT_TYPE, "image/png")], UI_ENKEON_LOGO) }))
         .route("/voice.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_VOICE) }))
         .route("/channels.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_CHANNELS) }))
         .route("/settings.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_SETTINGS) }))
