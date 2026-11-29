@@ -218,22 +218,26 @@ async function teamDesk() {
   if (m && (m.done.length || m.goals.length || m.waiting_for_you || m.due.length || m.queued || m.waiting_for_mac || m.watching)) {
     const g = el("div", "group");
     const c = m.counts;
-    const judged = [c.verified && `${c.verified} shown right`, c.corrected && `${c.corrected} you corrected`, c.failed && `${c.failed} failed`, c.unknown && `${c.unknown} not yet checked`].filter(Boolean).join(" · ");
+    const judged = [c.verified && `${c.verified} shown right`, c.corrected && `${c.corrected} you corrected`, c.failed && `${c.failed} failed`, c.partial && `${c.partial} finished with a gap`].filter(Boolean).join(" · ");
     g.append(setRow(`Since yesterday: ${m.done.length} done on their own${m.dollars ? `, $${m.dollars.toFixed(2)}` : ""}`, judged || "Nothing ran.", null));
     const waits = [m.waiting_for_you && `${m.waiting_for_you} waiting for your yes`, m.due.length && `${m.due.length} promised for today`, m.waiting_for_mac && `${m.waiting_for_mac} waiting for your Mac`, m.queued && `${m.queued} queued`].filter(Boolean);
     if (waits.length) g.append(setRow("Waiting", waits.join(" · "), null));
     const live = m.goals.filter((x) => x.status === "active");
     if (live.length || m.watching) g.append(setRow(`Carrying on its own: ${live.length} goal${live.length === 1 ? "" : "s"}, ${m.watching} watcher${m.watching === 1 ? "" : "s"}`, live.slice(0, 3).map((x) => `${agentById(x.agent)?.name ?? x.agent}: ${x.objective}`).join(" · ") + (m.watcher_hits_today ? ` · ${m.watcher_hits_today} watcher hits today` : ""), null));
-    for (const d of m.done.slice(0, 6)) {
-      const tag = { verified: "shown right", corrected: "corrected", failed: "failed", unknown: "not checked" }[d.end] || d.end;
-      const r = setRow(`${d.name}: ${plain(d.what)}`, `${tag} · ${plain(d.said)}`, null);
+    // The newest few; the rest are a click away in each agent's own record.
+    const shown = m.done.slice(0, 3);
+    for (const d of shown) {
+      const tag = { verified: "shown right", corrected: "corrected", failed: "failed", partial: "finished with a gap", unknown: "" }[d.end] ?? d.end;
+      const what = plain(d.what), said = plain(d.said);
+      const r = setRow(`${d.name}: ${what.length > 90 ? what.slice(0, 90) + "…" : what}`, `${tag ? tag + " · " : ""}${said.length > 150 ? said.slice(0, 150) + "…" : said}`, null);
       if (d.end === "failed") r.classList.add("overdue");
       const acts = el("div", "row-actions");
       acts.append(button("Open", "quiet small", () => openAgent(d.agent)));
       r.append(acts);
       g.append(r);
     }
-    out.push(deskCard("cookie", "This morning", g));
+    if (m.done.length > shown.length) g.append(el("p", "set-note", `and ${m.done.length - shown.length} more since yesterday`));
+    out.push(deskCard("cookie", new Date().getHours() < 12 ? "This morning" : "Today", g));
   }
   // Work a cloud team parked because it needs this Mac (`hand`): it runs when Cookie is open here.
   const mac = await call("waiting_on_mac").catch(() => null);

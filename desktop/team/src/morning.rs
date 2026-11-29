@@ -19,7 +19,7 @@ impl Team {
         let since = now.saturating_sub(hours.max(1) * 3600);
         let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
         let mut done = Vec::new();
-        let (mut verified, mut corrected, mut failed, mut unknown, mut dollars) = (0, 0, 0, 0, 0u64);
+        let (mut verified, mut corrected, mut failed, mut partial, mut unknown, mut dollars) = (0, 0, 0, 0, 0, 0u64);
         let mut due_today = Vec::new();
         let mut queued = 0usize;
         for rec in self.agents().await.into_iter().filter(|a| a.shadow_of.is_none() && !crate::bench::is_probe(&a.id)) {
@@ -27,17 +27,21 @@ impl Team {
             for j in jobs.iter().filter(|j| j.finished_at.unwrap_or(0) >= since && !matches!(j.trigger, Trigger::Test { .. } | Trigger::Shadow { .. } | Trigger::Review | Trigger::Rehearse | Trigger::Prep { .. })) {
                 dollars += j.microdollars;
                 let state = end_state(j);
+                // It answered, though something along the way didn't work (a page that refused, a tool
+                // that errored): finished with a gap, which it told the person about. Not a failure.
+                let gap = matches!(state, EndState::Failed) && j.status == JobStatus::Done && !j.answer.trim().is_empty();
                 match state {
                     EndState::Verified => verified += 1,
                     EndState::Corrected => corrected += 1,
+                    EndState::Failed if gap => partial += 1,
                     EndState::Failed => failed += 1,
                     EndState::Unknown => unknown += 1,
                 }
-                // What it did on its own, or anything that didn't end well: the person's own chats they saw.
+                // What it did on its own, or anything that truly failed: the person's own chats they saw.
                 let own = !matches!(j.trigger, Trigger::Chat | Trigger::Welcome);
-                if own || matches!(state, EndState::Failed) || j.status == JobStatus::NeedsYou {
+                if own || (matches!(state, EndState::Failed) && !gap) || j.status == JobStatus::NeedsYou {
                     done.push(json!({
-                        "agent": rec.id, "name": rec.name, "job": j.id, "end": state.as_str(),
+                        "agent": rec.id, "name": rec.name, "job": j.id, "end": if gap { "partial" } else { state.as_str() },
                         "status": j.status, "what": util::clip(&j.input, 160), "said": util::clip(if j.answer.is_empty() { j.error.as_deref().unwrap_or("") } else { &j.answer }, 280),
                         "at": j.finished_at,
                     }));
@@ -62,7 +66,7 @@ impl Team {
         json!({
             "hours": hours,
             "done": done.into_iter().take(30).collect::<Vec<_>>(),
-            "counts": {"verified": verified, "corrected": corrected, "failed": failed, "unknown": unknown},
+            "counts": {"verified": verified, "corrected": corrected, "failed": failed, "partial": partial, "unknown": unknown},
             "dollars": dollars as f64 / 1e6,
             "waiting_for_you": self.pending_approvals().len(),
             "due": due_today,
