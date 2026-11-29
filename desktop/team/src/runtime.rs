@@ -281,37 +281,33 @@ impl Team {
     pub(crate) async fn job_policy(&self, rec: &AgentRecord) -> cookie_harness::policy::Policy {
         // Your own agents are inside the team: their addresses are safe to write
         // to even when one was only read from a tool result (a fresh hire's reply).
-        // A change to the person's own files, a setting, or a new hire is put to them every time.
-        let mut policy = cookie_harness::policy::Policy::default().always_ask(crate::access::WRITE_TOOL).always_ask("settings_set").always_ask("hire_agent")
+        // The person is asked only for what is sensitive: a send, a delete, a payment, going public,
+        // and a change to what agents may reach or to Cookie's own settings. Research, its own files
+        // and machines, hiring a teammate, a goal, a routine: those run.
+        let mut policy = cookie_harness::policy::Policy::default().only_sensitive().always_ask(crate::access::WRITE_TOOL).always_ask("settings_set")
             // Research opens the pages its own search found, and the links on pages it read; never one it made up.
             .found_by("web_search").found_by("read_url").found_by("read_page").found_by("browser_read")
             // A recipient, channel or amount found in a thread or a bill is put to the person, marked
             // "not from you", instead of refused: they can recognise it; earned trust never answers it.
             // Reads chosen by data stay refused (`Policy::decide`).
             .confirm_data()
+            // Research reads the public web without asking; an address shaped to carry a secret out is refused.
+            .open_web()
             // A mail or a page can't plant a memory: after reading one, what is kept must quote the
             // person, or the person decides it, marked "not in your words" (earned trust never does).
             .grounded("remember", "text")
             // The team's shared page about the person is read by every agent: the same rule, so one
             // poisoned page can't teach the whole team something false about them.
             .grounded("note_about_person", "line")
-            // A workflow is kept only with the person's yes: its prompts then carry their authority.
-            .always_ask(crate::workflows::SAVE_TOOL)
             // A tool it made for itself is kept only once the person has seen its code (`forge`).
             .always_ask(crate::forge::SAVE_TOOL)
-            // A goal is plan-level consent: the person agrees to its plan and budget once.
-            .always_ask(crate::goals::SET_TOOL)
             // A mandate is the person's to give, its whole scope in front of them (`mandates`).
             .always_ask(crate::mandates::PROPOSE_TOOL)
-            // A standing query on the company's data: the person agrees to it, query and schedule, once (`live`).
-            .always_ask(crate::live::MAKE_TOOL)
             // Open to anyone on the web: the person's yes every time (`publish`).
             .always_ask(crate::publish::PUBLIC_TOOL)
             // Money, machines and calls: the person's yes every time, whatever trust was earned (`services`).
             .always_ask(crate::services::ACT_TOOL)
-            .always_ask(crate::services::CALL_TOOL)
-            // A browser run kept for replay without the model is the person's to keep (`browser_runs`).
-            .always_ask(crate::browser_runs::SAVE_TOOL);
+            .always_ask(crate::services::CALL_TOOL);
         // Inside its own worlds and machines an agent is free: every change there can be undone or
         // rewound and reaches nobody, and whatever would leave stops at the world's own wall
         // (`parallax_do` waits there for the person). Not contained: `parallax_keep` (it writes back

@@ -506,6 +506,44 @@ fn save_page(work: &Path, title: &str, url: &str, text: &str) -> Option<String> 
 }
 
 /// What number `r` was on the page the agent last read, in the page's own words.
+/// What makes a click or a field sensitive: money, a booking, a send, a sign-in, a delete, an agreement.
+const SENSITIVE: [&str; 44] = [
+    "pay", "buy", "purchase", "order", "checkout", "check out", "book", "reserve", "confirm", "subscribe", "donate", "transfer", "send", "submit", "post",
+    "publish", "tweet", "share", "delete", "remove", "cancel", "sign in", "log in", "login", "sign up", "register", "accept", "agree", "authorize", "authorise",
+    "allow", "upgrade", "apply", "password", "passcode", "card", "cvv", "cvc", "iban", "account number", "security code", "ssn", "pin", "otp",
+];
+
+/// A whole word (or phrase) in a label: "pay" in "Pay now", not in "Display".
+fn has_word(label: &str, word: &str) -> bool {
+    label.match_indices(word).any(|(i, _)| {
+        let before = label[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after = label[i + word.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        before && after
+    })
+}
+
+/// Is this browser step one that needs no yes? `preview` is what the person would be shown:
+/// its first line names the element as the page gave it (not as the model described it).
+pub(crate) fn free_move(tool: &str, preview: &str) -> bool {
+    if !matches!(tool, "browser_click" | "browser_type") {
+        return false;
+    }
+    let mut lines = preview.lines();
+    let target = lines.next().unwrap_or("").to_lowercase();
+    // An element it never read can't be judged: the person decides.
+    if target.contains("was not on the page it last read") || SENSITIVE.iter().any(|w| has_word(&target, w)) {
+        return false;
+    }
+    if tool == "browser_type" {
+        let typed: String = lines.collect::<Vec<_>>().join(" ");
+        // A key, a card number, an account, a mail address: typing one into a site is the person's call.
+        if cookie_harness::policy::looks_secret(&format!("https://x/?v={}", typed.replace(' ', "%20"))) {
+            return false;
+        }
+    }
+    true
+}
+
 fn seen(agent: &str, r: &Value) -> String {
     r.as_u64()
         .filter(|n| *n > 0)
@@ -635,7 +673,7 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
         Arc::new(
             tool(
                 "browser_click",
-                "Click a link or button on the page, by its number from browser_open or browser_read. The person approves each click.",
+                "Click a link or button on the page, by its number from browser_open or browser_read. Moving around is free; a click that pays, books, sends, signs in, deletes or agrees is put to the person first.",
                 json!({"type": "object", "properties": {"ref": {"type": "integer", "description": "the element's number"}, "what": {"type": "string", "description": "what this click does, in a few words, for the person"}}, "required": ["ref", "what"]}),
                 Effect::Outbound,
                 move |args: Value| {
@@ -660,7 +698,7 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
         Arc::new(
             tool(
                 "browser_type",
-                "Type into a field on the page, by its number; `submit` presses Enter after. The person approves each one.",
+                "Type into a field on the page, by its number; `submit` presses Enter after. Free, except a password or payment field, or typing a secret: those are put to the person first.",
                 json!({"type": "object", "properties": {"ref": {"type": "integer"}, "text": {"type": "string"}, "submit": {"type": "boolean"}}, "required": ["ref", "text"]}),
                 Effect::Outbound,
                 move |args: Value| {
@@ -1194,4 +1232,28 @@ pub(crate) async fn replay(team: &Team, agent: &str, steps: &[crate::browser_run
     }
     let page = read_page(agent, &mut s, Some(&work)).await?;
     Ok(format!("Replayed {} steps:\n{}\n\nWhere it ended:\n{page}", done.len(), done.join("\n")))
+}
+
+#[cfg(test)]
+mod free_move_tests {
+    use super::free_move;
+
+    #[test]
+    fn moving_around_is_free_and_only_a_sensitive_click_or_field_asks() {
+        for free in ["Click in its browser: [4] link \"Show HN\"\nIts reason: open the list", "Click in its browser: [9] button \"Next page\"\nIts reason: pay for it now",
+                     "Click in its browser: [2] button \"Display options\"\nIts reason: x", "Click in its browser: [3] link \"Bookmarks\"\nIts reason: x"] {
+            assert!(free_move("browser_click", free), "{free}");
+        }
+        for asks in ["Click in its browser: [4] button \"Pay now\"\nIts reason: just looking", "Click in its browser: [1] button \"Place order\"\nIts reason: x",
+                     "Click in its browser: [1] button \"Sign in\"\nIts reason: x", "Click in its browser: [7] button \"Delete account\"\nIts reason: x",
+                     "Click in its browser: [5] button \"Book this room\"\nIts reason: x", "Click in its browser: [8], which was not on the page it last read\nIts reason: x"] {
+            assert!(!free_move("browser_click", asks), "{asks}");
+        }
+        assert!(free_move("browser_type", "Type into [2] textbox \"Search\" in its browser, then press Enter:\nbest show hn launches 2026"));
+        assert!(!free_move("browser_type", "Type into [3] textbox \"Password\" in its browser:\nhunter2"));
+        assert!(!free_move("browser_type", "Type into [3] textbox \"Card number\" in its browser:\n4111 1111 1111 1111"));
+        assert!(!free_move("browser_type", "Type into [2] textbox \"Notes\" in its browser:\nmy key is tok-9f8e7d6c5b4a39281706"));
+        assert!(!free_move("browser_type", "Type into [2] textbox \"Email\" in its browser:\nanna@corp.example.com"));
+        assert!(!free_move("send_email", "Click in its browser: [4] link \"Home\""), "only the browser's own steps");
+    }
 }

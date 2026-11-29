@@ -77,6 +77,16 @@ const TOOL_WORDS = {
   run_command: "Running a command", screenshot: "Looking at the screen", read_artifact: "Opening what it made", board: "Updating the board",
   connector_actions: "Looking in your apps", connector_call: "Working in your apps", app_settings: "Checking your apps", app_call: "Working in your apps",
   send_email: "Writing an email", send_mail: "Writing an email", open_settings: "Opening settings", set_routine: "Setting up a routine",
+  read_url_fields: "Reading a page", browser_open: "Opening a page in its browser", browser_read: "Reading the page", browser_click: "Clicking in its browser",
+  browser_type: "Typing in its browser", browser_screenshot: "Taking a picture of the page", workers: "Splitting the work", race: "Trying several ways at once",
+  parallax_open: "Opening a workspace", parallax_fork: "Copying its workspace", parallax_do: "Working in its workspace", parallax_undo: "Undoing a step",
+  parallax_rewind: "Going back to an earlier point", parallax_keep: "Keeping the result", parallax_vault_open: "Starting its computer",
+  parallax_vault_run: "Working on its computer", parallax_vault_launch: "Opening an app on its computer", parallax_vault_look: "Looking at its computer",
+  parallax_vault_act: "Using an app on its computer", parallax_vault_resize: "Resizing its computer", parallax_vault_job_start: "Starting a long job",
+  parallax_vault_job: "Checking on a long job", parallax_vault_job_stop: "Stopping a long job", parallax_vault_sleep: "Putting its computer to sleep",
+  vault_install: "Installing software", publish_site: "Publishing a site", site_go_public: "Making a site public", unpublish_site: "Taking a site down",
+  make_live_sheet: "Setting up a live sheet", query_database: "Asking your database", describe_database: "Looking at your database",
+  list_cloud_files: "Looking in your cloud files", read_cloud_file: "Reading a cloud file", set_goal: "Setting a goal", describe_myself: "Introducing itself",
 };
 /** A plain sentence for what a tool is doing, never its code name. */
 function toolPhrase(name) {
@@ -1661,8 +1671,11 @@ function onTeamEvent(ev) {
       approvals = approvals.filter((a) => a.id !== ev.id);
       // The decision shows on the step it was about, live as after a reload.
       if (was) for (const j of live.values()) if (j.agent === was.agent) for (const g of j.groups ?? []) for (const st of g.steps.values()) if (st.name === was.tool && st.end == null) { st.approval = ev.yes ? "allowed_once" : "denied"; paintGroup(g); }
+      // A yes leaves nothing behind: the step itself says it was allowed, and the work carries on above.
+      // A no, or no answer, says so where the card was.
       document.querySelectorAll(`[data-approval="${ev.id}"]`).forEach((c) => {
-        c.replaceWith(event([ev.yes ? "Approved" : ev.by === "stopped" ? "No longer needed" : ev.by === "timeout" ? "Nobody answered in time, so it didn't happen" : "Denied", ev.by === "telegram" ? " from your phone" : ""]));
+        if (ev.yes || ev.by === "stopped") c.remove();
+        else c.replaceWith(event([ev.by === "timeout" ? "Nobody answered in time, so it didn't happen" : "Denied", ev.by === "telegram" ? " from your phone" : ""]));
       });
       renderNeeds();
       renderRoster();

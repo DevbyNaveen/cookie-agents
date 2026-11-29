@@ -117,6 +117,27 @@ pub(crate) fn words(team: &Team, name: &str, args: &Value) -> (String, String, O
         "wait_for" => ("Waiting for it to finish".into(), "Waited for it to finish".into(), None),
         "propose_deal" => ("Writing up a deal".into(), "Wrote up a deal".into(), None),
         "recipes" | "run_recipe" | "save_recipe" | "read_order" => ("Working through a recipe".into(), "Worked through a recipe".into(), None),
+        "read_url_fields" => {
+            let h = host("url").map(|h| format!(" {h}")).unwrap_or_else(|| " a page".into());
+            (format!("Reading{h}"), format!("Read{h}"), None)
+        }
+        "workers" => ("Splitting the work".into(), "Split the work".into(), None),
+        "race" | "parallax_race" => ("Trying several ways at once".into(), "Tried several ways at once".into(), None),
+        "parallax_vault_open" => ("Starting its computer".into(), "Started its computer".into(), None),
+        "parallax_vault_run" | "parallax_vault_launch" | "parallax_vault_act" => ("Working on its computer".into(), "Worked on its computer".into(), None),
+        "parallax_vault_look" | "parallax_vaults" => ("Looking at its computer".into(), "Looked at its computer".into(), None),
+        "parallax_vault_resize" => ("Resizing its computer".into(), "Resized its computer".into(), None),
+        "parallax_vault_job_start" => ("Starting a long job".into(), "Started a long job".into(), None),
+        "parallax_vault_job" => ("Checking on a long job".into(), "Checked on a long job".into(), None),
+        "parallax_vault_job_stop" => ("Stopping a long job".into(), "Stopped a long job".into(), None),
+        "parallax_vault_sleep" | "parallax_vaults_sleep_all" => ("Putting its computer to sleep".into(), "Put its computer to sleep".into(), None),
+        "vault_install" => ("Installing software".into(), "Installed software".into(), None),
+        "publish_site" => ("Publishing a site".into(), "Published a site".into(), None),
+        "site_go_public" => ("Making a site public".into(), "Made a site public".into(), None),
+        "unpublish_site" => ("Taking a site down".into(), "Took a site down".into(), None),
+        "make_live_sheet" => ("Setting up a live sheet".into(), "Set up a live sheet".into(), None),
+        "query_database" | "describe_database" => ("Asking your database".into(), "Asked your database".into(), None),
+        "list_cloud_files" | "read_cloud_file" => ("Looking in your cloud files".into(), "Looked in your cloud files".into(), None),
         "tool_invoke" => ("Using one of your tools".into(), "Used one of your tools".into(), None),
         // A tool with no words yet (an app's own, a new one): its name, read as words, never "a step".
         other => {

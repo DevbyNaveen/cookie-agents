@@ -90,6 +90,11 @@ impl Approver for Broker {
 
     async fn approve(&self, req: &ApprovalRequest) -> bool {
         let Some(team) = self.team.upgrade() else { return false };
+        // In its own browser, moving around is free: only a click that pays, books, sends, signs in,
+        // deletes or agrees, and typing into a password or payment field (or typing a secret), ask.
+        if self.mode == Mode::Ask && req.from_data.is_empty() && crate::browser::free_move(&req.tool, &req.preview) {
+            return true;
+        }
         // Your agents write to each other freely; what each one then does still asks you.
         if self.mode == Mode::Ask && req.tool == "message" && req.preview.starts_with(crate::talk::TO_TEAMMATE) {
             return true;

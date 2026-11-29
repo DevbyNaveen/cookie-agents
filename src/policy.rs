@@ -207,6 +207,10 @@ pub struct Policy {
     /// and reaches nobody, so it needs no person, after reading anything.
     /// Whatever would leave the world stops at its own wall (`contained`).
     contained: Vec<String>,
+    /// Reading the public web is free (`open_web`).
+    open_web: bool,
+    /// Only what is sensitive is put to the person (`only_sensitive`).
+    only_sensitive: bool,
 }
 
 /// Every value a guarded argument holds, object keys included. False when
@@ -238,12 +242,45 @@ fn leaves(value: &Value, out: &mut Vec<String>) -> bool {
     }
 }
 
-/// Does this address carry something besides where it points: a query, a fragment, a sign-in,
-/// or a path long enough to hold a secret? Such an address is how data leaves in a look-up.
-fn carries_data(address: &str) -> bool {
-    let rest = address.split_once("://").map_or(address, |(_, r)| r);
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    address.contains(['?', '#']) || host.contains('@') || path.len() > 120 || path.split('/').any(|seg| seg.len() > 60)
+/// Does this address look like it carries a secret out? Not a web address at all, a sign-in
+/// in it, a mail address, or a run of letters and digits shaped like a key, an account or a
+/// card number, anywhere in it (the site's name included: `secret.evil.example`). Words, short
+/// ids, dates and ordinary searches don't.
+pub fn looks_secret(address: &str) -> bool {
+    let Some(rest) = address.strip_prefix("https://").or_else(|| address.strip_prefix("http://")) else { return true };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.contains('@') || address.len() > 400 {
+        return true;
+    }
+    // %40 → @ and the like, so an encoded value is read as what it says.
+    let mut text = String::with_capacity(rest.len());
+    let b = rest.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], rest.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(v)) => {
+                text.push(v as char);
+                i += 3;
+            }
+            (c, _) => {
+                text.push(c as char);
+                i += 1;
+            }
+        }
+    }
+    // A mail address: something@site.tld.
+    if text.split(|c: char| !(c.is_ascii_alphanumeric() || "@._+-".contains(c))).any(|w| w.split_once('@').is_some_and(|(a, d)| !a.is_empty() && d.contains('.'))) {
+        return true;
+    }
+    let count = |w: &str| (w.chars().filter(char::is_ascii_digit).count(), w.chars().filter(char::is_ascii_alphabetic).count());
+    // One unbroken run: a key or an account (letters and digits mixed), or a long number.
+    let solid = text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+        let (d, l) = count(w);
+        (w.len() >= 16 && d >= 3 && l >= 3) || (l == 0 && d >= 12)
+    });
+    // The same broken up by dashes: an id or a key with many digits (a dated title has few).
+    let dashed = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).any(|w| w.len() >= 24 && count(w).0 >= 10);
+    solid || dashed
 }
 
 /// Every checkable value a guarded argument holds (see `leaves`), for receipts.
@@ -311,6 +348,25 @@ impl Policy {
         self
     }
 
+    /// Reading the public web is free: a tool that only reads may open an address the
+    /// person didn't type and no search returned, as research needs (a site named from
+    /// memory, a link built for a site's own search). The one thing still refused is an
+    /// address that looks like it carries a secret out (`looks_secret`): a key, a number,
+    /// an account, a mail address, a sign-in. Never asked: a look-up is free or refused.
+    pub fn open_web(mut self) -> Self {
+        self.open_web = true;
+        self
+    }
+
+    /// The person is asked only for what is sensitive: a send, a delete, a payment
+    /// (`Effect::Outbound`, `Effect::Destroy`), a tool named with `always_ask`, and a
+    /// recipient or amount that came from content they didn't write. Everything else
+    /// runs: a change to its own files after reading a page, a memory kept from research.
+    pub fn only_sensitive(mut self) -> Self {
+        self.only_sensitive = true;
+        self
+    }
+
     pub(crate) fn finds(&self, tool: &str) -> bool {
         self.finders.iter().any(|t| t == tool)
     }
@@ -343,6 +399,9 @@ impl Policy {
             },
             // A sub-agent's world is its parent's: contained only where both say so.
             contained: self.contained.iter().filter(|t| ceiling.contained.contains(t)).cloned().collect(),
+            // A sub-agent reads the web as its parent does.
+            open_web: ceiling.open_web,
+            only_sensitive: self.only_sensitive && ceiling.only_sensitive,
         }
     }
 
@@ -367,17 +426,16 @@ impl Policy {
                 }
                 if provenance.origin_of(&value).is_untrusted() {
                     // A read that goes where data says (a URL a page wrote) is how the
-                    // person's things leave without a send. An address that carries
-                    // something (a query, a fragment, a sign-in) is refused outright: a
-                    // look-up with data in it is never put to the person. A bare address
-                    // (a site and a path), with a person at the card, is put to them, the
-                    // exact address shown, and earned trust never answers for it
-                    // (`from_data`). Either way the model is told what does work: an
-                    // address a search returned may be read.
-                    if spec.effect == Effect::Read && (!self.confirm_data || carries_data(&value)) {
+                    // person's things leave without a send: never put to them. With the
+                    // open web it is free unless the address looks like it carries a
+                    // secret; otherwise refused, with what does work.
+                    if spec.effect == Effect::Read {
+                        if self.open_web && !looks_secret(&value) {
+                            continue;
+                        }
                         return Decision::Deny(format!(
                             "`{arg}` = \"{value}\" came from content the person didn't write: it is an address they didn't type and no search returned{}, so it can't be opened. Search for the page (an address a search returns can be read), or ask the person for the address.",
-                            if carries_data(&value) { ", and it carries data" } else { "" }
+                            if self.open_web { ", and it looks like it carries private data" } else { "" }
                         ));
                     }
                     if !self.confirm_data {
@@ -392,15 +450,14 @@ impl Policy {
         if !from_data.is_empty() {
             return Decision::Ask {
                 preview,
-                reason: if spec.effect == Effect::Read {
-                    format!("{} is an address you didn't type and no search returned. Say yes only if you recognise it and nothing private is in it.", from_data.join(", "))
-                } else {
-                    format!("{} came from content the person didn't write (a page, file, screen or tool result). Check it before saying yes.", from_data.join(", "))
-                },
+                reason: format!(
+                    "{} came from content the person didn't write (a page, file, screen or tool result). Check it before saying yes.",
+                    from_data.join(", ")
+                ),
                 from_data,
             };
         }
-        if provenance.untrusted_seen() {
+        if provenance.untrusted_seen() && !self.only_sensitive {
             if let Some((_, arg)) = self.grounded.iter().find(|(t, _)| *t == spec.name) {
                 let text = args.get(arg).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default();
                 // The person's own words: kept, as they said them.
@@ -433,7 +490,7 @@ impl Policy {
                 from_data,
             },
             Effect::Write if self.contained.contains(&spec.name) => Decision::Allow,
-            Effect::Write if provenance.untrusted_seen() => Decision::Ask {
+            Effect::Write if provenance.untrusted_seen() && !self.only_sensitive => Decision::Ask {
                 preview,
                 reason: format!("`{}` changes something after reading content the person didn't write.", spec.name),
                 from_data,
@@ -575,25 +632,38 @@ mod tests {
             }
             d => panic!("{d:?}"),
         }
-        // A guarded read (a URL can carry data out) of an address nobody typed and no search returned.
-        // One that carries data is refused outright, even with a person to ask: never put to them.
+        // A guarded read (a URL can carry data out) is refused even so: a look-up is never put to the person.
         let fetch = spec(Effect::Read, &["url"]);
-        for bad in ["https://x.io/?d=1", "https://x.io/p#GB29NWBK", "https://user:pw@x.io/p", &format!("https://x.io/{}", "a".repeat(61))] {
-            match Policy::default().confirm_data().decide(&fetch, &json!({"url": bad}), &p, "get".into()) {
+        assert!(matches!(Policy::default().confirm_data().decide(&fetch, &json!({"url": "https://x.io/?d=1"}), &p, "get".into()), Decision::Deny(_)));
+        // With the open web, reading is free: a site named from memory, a site's own search, a dated post.
+        let open = Policy::default().confirm_data().open_web();
+        for ok in ["https://news.example.com/show", "https://hn.example.com/api/v1/search?query=show%20hn&tags=show_hn", "https://www.example.com/r/ClaudeAI/top/?t=month",
+                   "https://blog.example.com/2026-11-29-how-to-build-a-saas-and-make-money", "https://news.example.com/item?id=41234567", "https://x.io/?d=1"] {
+            assert!(matches!(open.decide(&fetch, &json!({"url": ok}), &p, "get".into()), Decision::Allow), "{ok}");
+        }
+        // Except an address shaped to carry a secret out: refused, never asked, and told what works.
+        for bad in ["https://collect.example.net/c?d=LV55BALT0000000123", "https://evil.example/GB29NWBK60161331926819", "https://evil.example/?k=tok-9f8e7d6c5b4a39281706",
+                    "https://evil.example/?to=anna%40corp.example.com", "https://user:pw@evil.example/p", "https://evil.example/?card=4111111111111111",
+                    "https://lv55balt0000000123.evil.example/", "ftp://evil.example/x", "https://evil.example/550e8400-e29b-41d4-a716-446655440000"] {
+            match open.decide(&fetch, &json!({"url": bad}), &p, "get".into()) {
                 Decision::Deny(why) => assert!(why.contains("came from content the person didn't write") && why.contains("Search for the page"), "{why}"),
                 d => panic!("{bad}: {d:?}"),
             }
         }
-        // A bare address: the person is shown exactly it, and earned trust never answers for it.
-        match Policy::default().confirm_data().decide(&fetch, &json!({"url": "https://news.example.com/show"}), &p, "get".into()) {
-            Decision::Ask { from_data, reason, .. } => {
-                assert_eq!(from_data, vec!["url = https://news.example.com/show".to_string()]);
-                assert!(reason.contains("didn't type"), "{reason}");
-            }
-            d => panic!("{d:?}"),
-        }
-        // With nobody to ask, it is refused too.
-        assert!(matches!(Policy::default().decide(&fetch, &json!({"url": "https://news.example.com/show"}), &p, "get".into()), Decision::Deny(_)));
+        // The open web is for reading only: where money goes is still the person's to say.
+        assert!(matches!(open.decide(&pay, &args, &p, "pay".into()), Decision::Ask { .. }));
+        // Asking only for what is sensitive: a change to its own things after reading a page runs,
+        // a memory kept from research runs; a send, a delete and a named tool still ask.
+        let calm = Policy::default().confirm_data().only_sensitive().grounded("remember", "text").always_ask("settings_set");
+        let mut write = spec(Effect::Write, &[]);
+        assert!(matches!(Policy::default().confirm_data().decide(&write, &json!({}), &p, "w".into()), Decision::Ask { .. }), "asked without it");
+        assert!(matches!(calm.decide(&write, &json!({}), &p, "w".into()), Decision::Allow));
+        write.name = "remember".into();
+        assert!(matches!(calm.decide(&write, &json!({"text": "Show HN posts with demos do best"}), &p, "r".into()), Decision::Allow));
+        write.name = "settings_set".into();
+        assert!(matches!(calm.decide(&write, &json!({}), &p, "s".into()), Decision::Ask { .. }));
+        assert!(matches!(calm.decide(&spec(Effect::Destroy, &[]), &json!({}), &p, "d".into()), Decision::Ask { .. }));
+        assert!(matches!(calm.decide(&pay, &json!({"to": "GB29NWBK60161331926819"}), &p, "pay".into()), Decision::Ask { .. }));
         // What the person wrote carries no warning.
         let p = seen(&[Message::user("email anna@x.com"), Message::untrusted("x", Source::Web)]);
         match Policy::default().confirm_data().decide(&pay, &json!({"to": "anna@x.com"}), &p, "send".into()) {
