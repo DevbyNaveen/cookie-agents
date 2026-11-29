@@ -59,7 +59,13 @@ async fn main() {
             team.start();
             let base = s.server.public_url.clone().unwrap_or_else(|| format!("http://{}:{}", s.server.bind, s.server.port));
             println!("Cookie team running from {}", dir.display());
-            println!("Open on any device: {base}/#token={token}");
+            // The link carries the token: shown to a person at a terminal, never written
+            // into a service log (where systemd keeps stdout).
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                println!("Open on any device: {base}/#token={token}");
+            } else {
+                println!("Open on any device: {base} (sign in with `cookie-team token`)");
+            }
             println!("Agents: {}", team.agents().await.len());
             if s.server.bind != "127.0.0.1" && !base.starts_with("https://") {
                 println!("Note: put this behind HTTPS (Caddy, a tunnel) before using it over the internet.");
