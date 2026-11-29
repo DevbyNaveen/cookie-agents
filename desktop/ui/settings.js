@@ -35,6 +35,37 @@ async function yourDataPart() {
   return [el("h3", "group-title", "Your data"), priv];
 }
 
+/** One key: its name, whether it is saved, and a field to save or replace it. */
+function keyRow(p, label, note, plain = false) {
+  const field = input("", p.set ? "Saved" : plain ? label : "Paste a key", { type: p.id === "bedrock_region" ? "text" : "password", autocomplete: "off", spellcheck: false });
+  field.classList.add("key-in");
+  const save = button(p.set ? "Replace" : "Save", "quiet small", async () => {
+    if (!field.value.trim()) return field.focus();
+    await call("set_key", { provider: p.id, value: field.value });
+    field.value = "";
+    providers = await call("providers");
+    toast(`${label} saved`, Api.web ? "Saved on the runner." : "It's in your Keychain, not in Cookie's folder.", "good");
+    refreshSettings();
+  });
+  const ctl = el("div", "inline-row");
+  if (!plain) ctl.append(el("span", "status-pill" + (p.set ? " ok" : ""), p.set ? "Connected" : "Not connected"));
+  ctl.append(field, save);
+  const r = setRow(label, note, ctl);
+  if (plain) r.classList.add("sub-row");
+  return r;
+}
+
+/** Settings has six places; several hold more than one page, picked along the top. */
+const SET_PLACES = {
+  general: [["general", "General"], ["you", "About you"]],
+  models: [["models", "Models"]],
+  usage: [["usage", "Usage"]],
+  connections: [["channels", "Channels"], ["sharing", "Sharing"], ["spaces", "Spaces"]],
+  privacy: [["privacy", "Privacy"]],
+  advanced: [["skills", "Skills"], ["evolution", "Evolution"], ["scores", "Scores"], ["market", "Market"], ["extras", "Keys and prices"]],
+};
+const placeOf = (tab) => Object.keys(SET_PLACES).find((k) => SET_PLACES[k].some(([t]) => t === tab)) ?? "general";
+
 const SETTINGS = {
   async general() {
     const name = $("me-name").textContent;
@@ -58,11 +89,11 @@ const SETTINGS = {
     const cap = input(String(s.daily_notices), "8", { type: "number", min: 0, max: 50 });
     cap.classList.add("num-in");
     cap.onchange = () => call("update_settings", { patch: { daily_notices: +cap.value } });
-    attention.append(setRow("News per day", "Interruptions from routines and other agents, across your team. A request for your yes always gets through.", cap));
+    attention.append(setRow("News per day", "The most your team may interrupt you. Requests for your yes always get through.", cap));
     const wait = input(String(s.approval_wait_minutes ?? 60), "60", { type: "number", min: 0, max: 1440 });
     wait.classList.add("num-in");
     wait.onchange = () => call("update_settings", { patch: { approval_wait_minutes: +wait.value } });
-    attention.append(setRow("Minutes a request waits for your yes", "After this long with no answer, the request counts as a no and the agent's job moves on, so one unanswered card can't hold up its routines. 0 waits as long as it takes.", wait));
+    attention.append(setRow("Minutes a request waits for your yes", "With no answer by then, it counts as a no and the agent moves on. 0 waits as long as it takes.", wait));
     attention.append(setRow("Wake agents when their memory changes", "With Enkeon: when something worth their attention lands in an agent's memory, it starts a job on it. Each agent wakes a few times a day at most.", toggle(s.wake !== false, (v) => call("update_settings", { patch: { wake: v } }), "Wake agents")));
     // Working while you are away.
     const pw = await call("power").catch(() => ({ supported: false }));
@@ -76,31 +107,48 @@ const SETTINGS = {
       if (pw.start_at_login && !pw.kept) always.append(setRow("Protect this session too", "Closes Cookie and lets the login item reopen it, so a crash from now on brings it back. Jobs under way are picked up again.",
         button("Reopen protected", "quiet small", async () => { await call("restart_kept"); })));
     }
-    return [el("h2", null, "General"), el("h3", "group-title", "Account"), acct, el("h3", "group-title", "Appearance"), look, el("h3", "group-title", "Attention"), attention, el("h3", "group-title", "Always on"), always];
+    const version = await call("version").catch(() => "");
+    return [el("h2", null, "General"), el("h3", "group-title", "Account"), acct, el("h3", "group-title", "Appearance"), look, el("h3", "group-title", "Attention"), attention, el("h3", "group-title", "Always on"), always,
+      el("p", "set-note set-foot", `Cookie ${version} · made by Enkeon`)];
   },
 
   async models() {
-    const [list, s] = await Promise.all([call("key_providers"), call("settings")]);
-    const keys = el("div", "group");
-    for (const p of list) {
-      const field = input("", p.set ? "Saved" : "Paste a key", { type: "password", autocomplete: "off", spellcheck: false });
-      field.classList.add("key-in");
-      const save = button(p.set ? "Replace" : "Save", "quiet small", async () => {
-        await call("set_key", { provider: p.id, value: field.value });
-        field.value = "";
-        providers = await call("providers");
-        toast(`${p.label} key saved`, Api.web ? "Saved on the runner." : "It's in your Keychain, not in Cookie's folder.", "good");
-        refreshSettings();
-      });
-      const ctl = el("div", "inline-row"); ctl.append(el("span", "status-pill" + (p.set ? " ok" : ""), p.set ? "Set" : "None"), field, save);
-      keys.append(setRow(p.label, p.env, ctl));
+    const list = await call("key_providers");
+    const by = Object.fromEntries(list.map((p) => [p.id, p]));
+    const main = el("div", "group");
+    for (const [id, what] of [["anthropic", "Claude"], ["openai", "GPT"], ["gemini", "Gemini"]]) if (by[id]) main.append(keyRow(by[id], by[id].label, `${what} models`));
+    main.append(setRow("On this Mac", "Models you run with Ollama need no key and never leave this Mac. Name one as ollama:<model> when you hire.", el("span", "status-pill ok", "No key needed")));
+    const def = el("div", "group");
+    const all = Object.values(MODELS).flat();
+    const cur = localStorage.getItem("cookie.lastModel") || all[0];
+    def.append(setRow("Model for new hires", "Filled in when you hire. You can always pick another.", select(all.map((m) => [m, m]), all.includes(cur) ? cur : all[0], (v) => { try { localStorage.setItem("cookie.lastModel", v); } catch {} })));
+    // The less common ways in, folded away.
+    const more = el("details", "set-more");
+    more.append(el("summary", null, "More providers"));
+    const mg = el("div", "group");
+    if (by.openrouter) mg.append(keyRow(by.openrouter, "OpenRouter", "Models from every lab behind one key"));
+    if (by.bedrock) {
+      const set = by.bedrock.set && by.bedrock_secret?.set;
+      mg.append(setRow("AWS Bedrock", "Models through your own AWS account: a key ID, its secret, and a region.", el("span", "status-pill" + (set ? " ok" : ""), set ? "Connected" : "Not connected")));
+      for (const [id, label] of [["bedrock", "Key ID"], ["bedrock_secret", "Secret key"], ["bedrock_region", "Region"]]) if (by[id]) mg.append(keyRow(by[id], label, null, true));
     }
+    more.append(mg);
+    more.open = !!(by.openrouter?.set || by.bedrock?.set);
+    return [el("h2", null, "Models"), el("p", "set-note", "Connect at least one. Each agent uses the model you pick when you hire it."), main, el("h3", "group-title", "Default"), def, more,
+      el("p", "set-note", Api.web ? "Keys are saved on the runner." : "Keys are kept in your Mac's Keychain, never in Cookie's folder.")];
+  },
+
+  /** Advanced: keys for tools, the checker, and what models cost. */
+  async extras() {
+    const [list, s] = await Promise.all([call("key_providers"), call("settings")]);
+    const tools = el("div", "group");
+    const names = { exa: ["Exa", "Web search"], brave: ["Brave", "Web search"], elevenlabs: ["ElevenLabs", "Spoken replies"], higgsfield: ["Higgsfield key ID", "Pictures and video"], higgsfield_secret: ["Higgsfield secret", null] };
+    for (const p of list) if (names[p.id]) tools.append(keyRow(p, names[p.id][0], names[p.id][1]));
     const check = el("div", "group");
     const checker = input(s.checker_model ?? "", "e.g. openai:gpt-6 (another provider)", { spellcheck: false });
     checker.setAttribute("list", "models");
     checker.onchange = () => call("update_settings", { patch: { checker_model: checker.value } }).then(() => toast("Checker saved", checker.value ? `${checker.value} reads every send before you see it.` : "No checker.", "good"));
     check.append(setRow("Checker model", "Reads every send, post, delete or payment before you see it. Pick another provider's model: two makers rarely share a blind spot.", null), checker);
-
     // Prices: per million tokens, set by you (none ship with Cookie).
     const prices = el("div", "group");
     const models = [...new Set([...rows.map((r) => r.model), ...Object.keys(s.prices)])];
@@ -120,13 +168,8 @@ const SETTINGS = {
       prices.append(setRow(m, null, ctl));
     }
     if (!models.length) prices.append(setRow("No models in use yet", "Hire an agent first.", null));
-    const def = el("div", "group");
-    const all = Object.values(MODELS).flat();
-    const cur = localStorage.getItem("cookie.lastModel") || all[0];
-    def.append(setRow("Model for new hires", "Filled in when you hire. You can always type another.", select(all.map((m) => [m, m]), all.includes(cur) ? cur : all[0], (v) => { try { localStorage.setItem("cookie.lastModel", v); } catch {} })));
-    return [el("h2", null, "Models"), el("h3", "group-title", "Keys"), keys, el("h3", "group-title", "Checker"), check,
-      el("h3", "group-title", "Prices (dollars per million tokens)"), prices, el("p", "set-note", "Cookie ships no price table: prices change and a stale one lies. Set them, and every job shows what it cost and limits can be in dollars."),
-      el("h3", "group-title", "Defaults"), def];
+    return [el("h2", null, "Keys and prices"), el("h3", "group-title", "Keys for tools"), tools, el("h3", "group-title", "Checker"), check,
+      el("h3", "group-title", "Prices (dollars per million tokens)"), prices, el("p", "set-note", "Set a model's price and every job shows what it cost, and limits can be in dollars.")];
   },
 
   async evolution() {
@@ -249,9 +292,9 @@ const SETTINGS = {
   async market() {
     const s = await call("settings");
     const g = el("div", "group edit");
-    const url = input(s.market_url ?? "", "https://… /index.json");
+    const url = input(s.market_url ?? "", "Paste a market's address");
     const save = button("Save", "quiet small", async () => { await call("update_settings", { patch: { market_url: url.value } }); refreshSettings(); });
-    g.append(setRow("Market address", "An index of agent packs others published. Every pack's signature is checked, and a hired agent starts with no access.", null), url);
+    g.append(setRow("Agent market", "A place where people publish agents you can hire. Each one is checked before it's added, and starts with no access to anything.", null), url);
     const end = el("div", "form-end"); end.append(save);
     const out = [el("h2", null, "Market"), g, end];
     // Import a pack file.
@@ -267,7 +310,7 @@ const SETTINGS = {
         openAgent(hired.id);
       } catch (e) { toast("That pack didn't check out", String(e), "error"); }
     };
-    const imp = el("div", "group"); imp.append(setRow("Hire from a pack file", "A .cookie-agent.json someone sent you.", button("Choose file", "quiet small", () => file.click())), file);
+    const imp = el("div", "group"); imp.append(setRow("Hire from a file", "An agent someone sent you as a file.", button("Choose file", "quiet small", () => file.click())), file);
     out.push(imp, ...teamsPart());
     if (s.market_url) {
       const list = el("div", "group");
@@ -491,6 +534,7 @@ const SETTINGS = {
     for (const a of (agents || []).filter((x) => !x.shadow_of)) { const o = el("option", null, a.name); o.value = a.id; pick.append(o); }
     const tries = input(String(s.twin?.repeat ?? 1), "tries", { type: "number", min: 1, max: 5 });
     const cap = input(String(s.twin?.max_dollars ?? 3), "dollars", { type: "number", min: 0.1, step: 0.5 });
+    tries.classList.add("num-in"); cap.classList.add("num-in");
     tries.onchange = () => call("update_settings", { patch: { twin: { repeat: Number(tries.value) } } });
     cap.onchange = () => call("update_settings", { patch: { twin: { max_dollars: Number(cap.value) } } });
     const busyRun = runs.some((r) => r.state === "running");
@@ -546,30 +590,40 @@ const SETTINGS = {
     }
     return out;
   },
-
-  async about() {
-    const g = el("div", "group");
-    g.append(setRow("Version", null, el("span", "muted", await call("version"))), setRow("Made by", null, el("span", "muted", "Enkeon")));
-    const hero = el("div", "about-hero");
-    const f = Faces.create("cookie", 72);
-    hero.append(f.el, el("h3", null, "Cookie"), el("p", "muted", "A team of focused agents, each behind its own walls."));
-    return [el("h2", null, "About"), hero, g];
-  },
 };
 
 async function openSettings(tab = "general") {
+  // A place's name opens its first page; an old page name (`about`) opens General.
+  if (SET_PLACES[tab] && !SETTINGS[tab]) tab = SET_PLACES[tab][0][0];
   settingsTab = SETTINGS[tab] ? tab : "general";
+  const place = placeOf(settingsTab);
   const d = $("settings");
-  $("set-nav").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.tab === settingsTab));
+  $("set-nav").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.tab === place));
   try {
-    $("set-body").replaceChildren(...(await SETTINGS[settingsTab]()));
+    const parts = await SETTINGS[settingsTab]();
+    const pages = SET_PLACES[place];
+    if (pages.length > 1) {
+      const tabs = el("div", "set-tabs");
+      tabs.setAttribute("role", "tablist");
+      for (const [t, label] of pages) {
+        const b = el("button", t === settingsTab ? "on" : null, label);
+        b.type = "button";
+        b.setAttribute("role", "tab");
+        b.setAttribute("aria-selected", String(t === settingsTab));
+        b.onclick = () => openSettings(t);
+        tabs.append(b);
+      }
+      parts.unshift(tabs);
+    }
+    $("set-body").replaceChildren(...parts);
+    $("set-body").scrollTop = 0;
     // A card's buttons belong in the card: a button row right after an edit card moves inside it.
     $("set-body").querySelectorAll(".group.edit + .form-end").forEach((end) => end.previousElementSibling.append(end));
   }
   catch (e) { $("set-body").replaceChildren(el("p", "error-line", String(e))); }
   if (!d.open) d.showModal();
 }
-$("set-nav").onclick = (e) => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) openSettings(t); };
+$("set-nav").onclick = (e) => { const t = e.target.closest("[data-tab]")?.dataset.tab; if (t) openSettings(SET_PLACES[t]?.[0][0] ?? t); };
 
 /* ---------- Enkeon pairing ---------- */
 const PAIR_WORDS = {
@@ -1097,8 +1151,8 @@ function addMcp() {
 /** Teams as one Markdown file: share yours, add someone's after a review. */
 function teamsPart() {
   const share = el("div", "group");
-  share.append(setRow("Share your team", "One TEAM.md: each agent's job, model, what it asks to use and its routines, with a playbook anyone can read. Signed with your key. Never keys, chats, memory or files.",
-    button("Make TEAM.md", "quiet small", async () => {
+  share.append(setRow("Share your team", "One file with each agent's job, model and routines, signed by you. It never holds keys, chats, memory or files.",
+    button("Make the file", "quiet small", async () => {
       try {
         const name = `${($("me-name").textContent || "My").trim()}'s team`;
         showTeamFile(name, await call("export_team", { name }));
