@@ -92,6 +92,42 @@ pub fn documents_since(root: &Path, since: u64) -> Vec<PathBuf> {
     out.into_iter().map(|(_, p)| p).take(6).collect()
 }
 
+/// What a person opens, of what was written in `root` since `since`: the kinds the canvas shows.
+fn made_in(root: &Path, since: u64) -> Vec<(u64, PathBuf)> {
+    fn shown(p: &Path) -> bool {
+        is_document(p) || matches!(kind_of(p).0, "image" | "video" | "audio" | "pdf" | "sheet" | "document" | "slides")
+    }
+    fn walk(dir: &Path, depth: usize, seen: &mut usize, since: u64, out: &mut Vec<(u64, PathBuf)>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            *seen += 1;
+            if *seen > 2000 {
+                return;
+            }
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "checkpoints" | "target" | "__pycache__") {
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                if depth < 4 {
+                    walk(&p, depth + 1, seen, since, out);
+                }
+            } else if shown(&p) {
+                let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+                if at >= since {
+                    out.push((at, p));
+                }
+            }
+        }
+    }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut out = Vec::new();
+    walk(&root, 0, &mut 0, since, &mut out);
+    out
+}
+
 /// Kinds a click may open in their app: documents and media. Never an app, a script, an installer.
 pub fn openable(path: &Path) -> bool {
     !matches!(kind_of(path).0, "other" | "archive")
@@ -106,15 +142,23 @@ impl Team {
         if raw.is_empty() {
             return Err("No file named.".into());
         }
+        // A file in one of its Parallax worlds: `world:<id>/<path>`, or `world:<id>@<n>/<path>`
+        // for how it was at checkpoint n.
+        if let Some(rest) = raw.strip_prefix("world:") {
+            return self.world_file(agent, rest);
+        }
         let work = self.paths.work(agent);
         let work = work.canonicalize().unwrap_or(work);
         let p = Path::new(&raw);
         if !p.is_absolute() && !raw.starts_with('~') {
-            let inside = crate::util::inside(&work, &raw).ok_or("That file isn't in its folder.")?;
-            return inside.canonicalize().map_err(|_| format!("{raw} isn't there."));
+            if let Some(real) = crate::util::inside(&work, &raw).and_then(|p| p.canonicalize().ok()) {
+                return Ok(real);
+            }
+            // Not in its folder: a file it made in one of its worlds, by the same path (newest world first).
+            return self.own_worlds(agent).into_iter().find_map(|(_, files)| crate::util::inside(&files, &raw)?.canonicalize().ok().filter(|p| p.is_file())).ok_or_else(|| format!("{raw} isn't there."));
         }
         let real = crate::access::expand(&raw).canonicalize().map_err(|_| format!("{raw} isn't there."))?;
-        if real.starts_with(&work) {
+        if real.starts_with(&work) || self.own_worlds(agent).iter().any(|(_, files)| real.starts_with(files)) {
             return Ok(real);
         }
         let grants = self.agents.try_read().ok().and_then(|a| a.iter().find(|r| r.id == agent).map(|r| r.grants.files)).unwrap_or(false);
@@ -122,6 +166,61 @@ impl Team {
             return Err("That file is outside its folder.".into());
         }
         self.access().resolve(&raw, true)
+    }
+
+    /// The agent's own Parallax worlds, newest first, with their files folder (canonical).
+    pub(crate) fn own_worlds(&self, agent: &str) -> Vec<(String, PathBuf)> {
+        let Ok(px) = self.parallax() else { return Vec::new() };
+        px.worlds
+            .list()
+            .into_iter()
+            .filter(|w| w.owner == agent)
+            .filter_map(|w| {
+                let f = px.worlds.files(&w.id).ok()?;
+                Some((w.id, f.canonicalize().unwrap_or(f)))
+            })
+            .collect()
+    }
+
+    /// `<id>/<path>` or `<id>@<n>/<path>` in one of the agent's own worlds.
+    fn world_file(&self, agent: &str, rest: &str) -> Result<PathBuf, String> {
+        let (head, rel) = rest.split_once('/').ok_or("Name a file in the world: world:<id>/<path>.")?;
+        let (id, at) = match head.split_once('@') {
+            Some((id, n)) => (id, Some(n.parse::<u64>().map_err(|_| "A checkpoint is a number.")?)),
+            None => (head, None),
+        };
+        let px = self.parallax()?;
+        let w = px.worlds.get(id).map_err(|_| "No such world.")?;
+        if w.owner != agent {
+            return Err("That world isn't this agent's.".into());
+        }
+        let base = match at {
+            Some(n) => px.worlds.checkpoint_files(id, n)?,
+            None => px.worlds.files(id)?,
+        };
+        let base = base.canonicalize().unwrap_or(base);
+        let real = crate::util::inside(&base, rel).ok_or("That file isn't in the world.")?.canonicalize().map_err(|_| format!("{rel} isn't in that world."))?;
+        if !real.starts_with(&base) {
+            return Err("That file isn't in the world.".into());
+        }
+        Ok(real)
+    }
+
+    /// What the agent made since `since`: files a person opens (pages, PDFs, slides, sheets,
+    /// documents, pictures, recordings, videos) in its folder and its worlds, newest first. Its
+    /// folder's as paths; a world's as `world:<id>/<path>`.
+    pub fn made_since(&self, agent: &str, since: u64) -> Vec<String> {
+        let mut found: Vec<(u64, String)> = made_in(&self.paths.work(agent), since).into_iter().map(|(at, p)| (at, p.to_string_lossy().into_owned())).collect();
+        for (id, files) in self.own_worlds(agent) {
+            for (at, p) in made_in(&files, since) {
+                if let Ok(rel) = p.strip_prefix(&files) {
+                    found.push((at, format!("world:{id}/{}", rel.to_string_lossy())));
+                }
+            }
+        }
+        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.dedup_by(|a, b| a.1 == b.1);
+        found.into_iter().map(|(_, p)| p).take(8).collect()
     }
 
     /// A file for the chat: its name, size and kind, and for media small enough, its data.

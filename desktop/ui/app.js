@@ -456,8 +456,10 @@ function chatFile(agentId, src) {
   }
   return fileCache.get(key);
 }
-// An absolute or home path with an extension, in `code`: a file worth a card.
+// An absolute or home path with an extension, in `code`: a file worth a card. A bare or relative
+// name counts too when it is a kind a person opens (`deck.pptx`, `out/q3.csv`, `world:<id>/x.pdf`).
 const PATH_IN_CODE = /^(?:\/|~\/)[^\s`]+\.[A-Za-z0-9]{1,5}$/;
+const THING_IN_CODE = /^(?:world:[\w-]+(?:@\d+)?\/)?[\w][\w .()/-]{0,180}\.(pptx?|key|odp|pdf|docx?|odt|rtf|pages|xlsx?|xlsm|ods|numbers|csv|tsv|png|jpe?g|gif|webp|svg|avif|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|flac|md|markdown|html?)$/i;
 
 /** A file as a card: what it is, and (on this computer) open it or show it in Finder. */
 function fileCard(agentId, f, label) {
@@ -559,27 +561,54 @@ function hydrateMd(root, agentId) {
     ph.dataset.done = "1";
     const { src, alt } = ph.dataset;
     if (/^https?:\/\//.test(src)) { ph.replaceChildren(remoteImage(src, alt)); continue; }
-    chatFile(agentId, src).then((f) => ph.replaceChildren(f.data ? mediaEl(f, alt) : fileCard(agentId, f, alt)))
+    // Pictures, recordings and videos play right in the reply, streamed; anything else is a card.
+    thingOf(agentId, src).then((t) => ph.replaceChildren(inlineThing(agentId, t, alt) ?? thingCard(agentId, src, alt)))
       .catch((e) => ph.replaceChildren(el("span", "md-missing", `${alt || src}: ${String(e)}`)));
   }
+  const carded = new Set();
   for (const ph of root.querySelectorAll(".md-file:not([data-done])")) {
     ph.dataset.done = "1";
     const label = ph.textContent;
+    const src = ph.dataset.src;
     const slot = slotAfter(ph.closest("p, li, td") ?? ph);
-    if (PAGE_KIND[extOf(ph.dataset.src)]) { slot.replaceWith(pageCard(agentId, ph.dataset.src, label)); continue; }
-    chatFile(agentId, ph.dataset.src).then((f) => slot.replaceWith(f.data ? mediaEl(f, label) : fileCard(agentId, f, label)))
+    carded.add(src);
+    thingOf(agentId, src).then(() => slot.replaceWith(thingCard(agentId, src, label)))
       .catch(() => slot.remove()); // not a file it can show: the words stay as words
   }
   let cards = 0;
   for (const c of root.querySelectorAll("p code, li code")) {
     const text = c.textContent.trim();
-    if (!PATH_IN_CODE.test(text) || c.dataset.done || cards >= 6) continue;
+    if (!(PATH_IN_CODE.test(text) || THING_IN_CODE.test(text)) || c.dataset.done || cards >= 6 || carded.has(text)) continue;
     c.dataset.done = "1";
     cards++;
+    carded.add(text);
     const slot = slotAfter(c.closest("p, li") ?? c);
-    if (PAGE_KIND[extOf(text)]) { chatFile(agentId, text).then(() => slot.replaceWith(pageCard(agentId, text))).catch(() => slot.remove()); continue; }
-    chatFile(agentId, text).then((f) => slot.replaceWith(f.data ? mediaEl(f) : fileCard(agentId, f))).catch(() => slot.remove());
+    thingOf(agentId, text).then(() => slot.replaceWith(thingCard(agentId, text))).catch(() => slot.remove());
   }
+}
+
+/** A picture, recording or video shown in the reply itself; null for what opens as a card. */
+function inlineThing(agentId, t, alt) {
+  const src = Api.fileUrl(t.url);
+  if (t.view === "image") {
+    const img = el("img", "md-img");
+    img.src = src;
+    img.alt = alt || t.name;
+    img.loading = "lazy";
+    img.tabIndex = 0;
+    img.onclick = () => openCanvas(agentId, t);
+    img.onkeydown = (e) => { if (e.key === "Enter") openCanvas(agentId, t); };
+    return img;
+  }
+  if (t.view === "video" || t.view === "audio") {
+    const m = el(t.view, t.view === "video" ? "md-video" : "md-audio");
+    m.controls = true;
+    m.preload = "metadata";
+    m.src = src;
+    if (t.view === "video") { m.playsInline = true; if (t.can?.poster) drawOf(agentId, t, "poster").then((d) => { m.poster = Api.fileUrl(d.url); }).catch(() => {}); }
+    return m;
+  }
+  return null;
 }
 
 // Copy a code block, from any reply.
@@ -722,6 +751,7 @@ function closePage() {
   delete v.dataset.made;
   $("made-btn")?.classList.remove("on");
   $("chat").classList.remove("doc-open");
+  canvasClosed();
   v.querySelectorAll("iframe.doc-pdf").forEach((fr) => URL.revokeObjectURL(fr.src));
   setTimeout(() => { v.hidden = true; v.replaceChildren(); }, 160);
 }
@@ -730,7 +760,7 @@ function closePage() {
 function documentsLine(agentId, paths) {
   const row = el("div", "msg agent pages");
   const col = el("div", "page-col");
-  for (const p of paths) col.append(pageCard(agentId, p));
+  for (const p of paths) col.append(thingCard(agentId, p));
   row.append(col);
   return row;
 }
@@ -1671,6 +1701,8 @@ function onTeamEvent(ev) {
       // A routine reporting in: a hop, so a morning of reports reads as a standup down the list.
       if (job.trigger?.kind === "routine" && ev.status === "done") setTimeout(() => allFaces(ev.agent, (f) => f.perk()), 900);
       setStatus(ev.agent, null);
+      // What is open in the canvas may have just changed.
+      if (ev.status === "done") canvasJobDone(ev.agent);
       const here = current?.id === ev.agent && view === "chat";
       if (job.ui) {
         job.ui.face.stop();
@@ -1679,7 +1711,7 @@ function onTeamEvent(ev) {
           hydrateMd(job.ui.reply, ev.agent);
           job.ui.row.append(actions(job.acc));
           // Pages it made that the answer didn't already show.
-          const shown = new Set([...job.ui.reply.querySelectorAll(".page-card .page-name")].map((n) => n.textContent));
+          const shown = new Set([...job.ui.reply.querySelectorAll(".page-card .page-name, .thing-card .thing-name")].map((n) => n.textContent));
           const fresh = (ev.made || []).filter((p) => ![...shown].some((s) => p.endsWith(s)));
           if (fresh.length && chatOf(job) === ev.agent) job.ui.row.after(documentsLine(ev.agent, fresh));
         }

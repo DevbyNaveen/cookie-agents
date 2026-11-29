@@ -66,6 +66,32 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build().unwrap_or_default()
 }
 
+/// Save a file the remote team links to (`/f/<token>`) at `dest`, streamed to disk.
+pub async fn save_link(remote: &Remote, rel: &str, dest: &Path) -> Result<u64, String> {
+    use futures::StreamExt as _;
+    use tokio::io::AsyncWriteExt;
+    if !rel.starts_with("/f/") {
+        return Err("Not a file link.".into());
+    }
+    let r = client().get(format!("{}{rel}", remote.url)).timeout(Duration::from_secs(1800)).send().await.map_err(|e| format!("The team at {} is out of reach: {e}", remote.url))?;
+    if !r.status().is_success() {
+        return Err(format!("The team answered {}: {}", r.status(), r.text().await.unwrap_or_default()));
+    }
+    let part = dest.with_extension("cookie-part");
+    let mut f = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
+    let mut n = 0u64;
+    let mut body = r.bytes_stream();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        n += chunk.len() as u64;
+        f.write_all(&chunk).await.map_err(|e| e.to_string())?;
+    }
+    f.flush().await.map_err(|e| e.to_string())?;
+    drop(f);
+    tokio::fs::rename(&part, dest).await.map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
 /// One command on the remote team, answered as the local team would answer it.
 pub async fn call(remote: &Remote, token: &str, cmd: &str, args: Value) -> Result<Value, String> {
     let r = client()

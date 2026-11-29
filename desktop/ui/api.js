@@ -48,6 +48,31 @@ const Api = (() => {
     return tauri.core.invoke("open_file", { agent, path, reveal });
   }
 
+  // Where the team runs, when it isn't this Mac: file links are on its address.
+  let remoteBase = null;
+  const ready = tauri ? tauri.core.invoke("call", { cmd: "remote_status" }).then((r) => { remoteBase = r?.remote?.url ?? null; }).catch(() => {}) : Promise.resolve();
+
+  /** A file link (`/f/…`) as this page can load it: the cloud team's address, this Mac's own
+   *  file address (`cookiefile:`), or (in a browser) the runner that served the page. */
+  function fileUrl(rel) {
+    if (!rel || !rel.startsWith("/f/")) return rel;
+    if (!tauri) return rel;
+    if (remoteBase) return remoteBase + rel;
+    return "cookiefile://localhost" + rel;
+  }
+
+  /** Save a file an agent made into Downloads/Cookie on this Mac; its path there. */
+  async function saveFile(link, name) {
+    if (!tauri) throw "Saving to a Mac works in the app.";
+    return tauri.core.invoke("save_file", { link, name });
+  }
+
+  /** Open what Cookie saved, in its own app (or, `reveal`, in Finder). */
+  async function openSaved(path, reveal = false) {
+    if (!tauri) throw "Opening files works in the app.";
+    return tauri.core.invoke("open_saved", { path, reveal });
+  }
+
   /** The count on the app's icon (the dock on a Mac); nothing in a browser. */
   async function setBadge(count) {
     if (tauri) return tauri.core.invoke("set_badge", { count });
@@ -91,5 +116,5 @@ const Api = (() => {
     return body.ok;
   }
 
-  return { call, listen, reveal, openFile, setBadge, openUrl, openWindow, pickFolder, pickFiles, openLink, pendingLink, web: !tauri, signedIn: () => !!tauri || !!token };
+  return { call, listen, reveal, openFile, setBadge, openUrl, openWindow, pickFolder, pickFiles, openLink, pendingLink, fileUrl, saveFile, openSaved, ready, web: !tauri, signedIn: () => !!tauri || !!token };
 })();

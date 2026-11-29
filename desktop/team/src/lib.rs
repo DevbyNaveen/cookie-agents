@@ -16,6 +16,7 @@ pub mod workflows;
 mod guide;
 mod appsettings;
 pub mod cage;
+pub mod canvas;
 pub mod approvals;
 pub mod apps;
 pub mod made;

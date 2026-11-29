@@ -22,8 +22,20 @@ function agoShort(secs) {
 async function openMade(agentId, path, name, fromList = false) {
   if (path === SPACE_PIN) { closePage(); madeFor = null; if (current?.id !== agentId) await openAgent(agentId); return openWorkspace(); }
   try {
+    // Everything opens in the canvas, drawn for what it is.
+    const t = await thingOf(agentId, path);
+    if (t) {
+      await openCanvas(agentId, t);
+      if (fromList) {
+        const back = el("button", "pill doc-btn made-back");
+        back.type = "button";
+        back.append(icon("layers"), el("span", null, "All it made"));
+        back.onclick = () => openMadePanel();
+        $("doc-view").querySelector(".doc-acts")?.prepend(back);
+      }
+      return;
+    }
     const f = await chatFile(agentId, path);
-    if (f.kind === "image" && f.data) return lightbox(`data:${f.media_type};base64,${f.data}`, name);
     if (f.text != null || (f.kind === "pdf" && f.data)) {
       openPage(agentId, f, name);
       delete $("doc-view").dataset.made;

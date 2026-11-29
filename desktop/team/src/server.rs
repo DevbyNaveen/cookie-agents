@@ -120,6 +120,10 @@ pub fn router(team: Arc<Team>) -> Router {
         .route("/access.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_ACCESS) }))
         .route("/memory.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_MEMORY) }))
         .route("/dropdown.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_DROPDOWN) }))
+        .route("/workspace.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_WORKSPACE) }))
+        .route("/made.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_MADE) }))
+        .route("/canvas.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_CANVAS) }))
+        .route("/enkeon-logo.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], UI_ENKEON_LOGO) }))
         .route("/voice.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_VOICE) }))
         .route("/channels.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_CHANNELS) }))
         .route("/settings.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript")], UI_SETTINGS) }))
@@ -131,6 +135,8 @@ pub fn router(team: Arc<Team>) -> Router {
         .route("/challenge", get(challenge_page).post(challenge_try))
         .route("/challenge/board", get(challenge_board))
         .route("/healthz", get(|| async { "ok" }))
+        // Files an agent made, by a signed link (the canvas): streamed, in byte ranges.
+        .route("/f/{token}", get(file_link))
         // The person's Mac, as the cloud team's hand (`hand`): it collects calls and answers them.
         .route("/hand/next", get(hand_next))
         .route("/hand/result", post(hand_result))
@@ -167,6 +173,10 @@ const UI_DROPDOWN: &str = include_str!("../../ui/dropdown.js");
 const UI_VOICE: &str = include_str!("../../ui/voice.js");
 const UI_CHANNELS: &str = include_str!("../../ui/channels.js");
 const UI_SETTINGS: &str = include_str!("../../ui/settings.js");
+const UI_WORKSPACE: &str = include_str!("../../ui/workspace.js");
+const UI_MADE: &str = include_str!("../../ui/made.js");
+const UI_CANVAS: &str = include_str!("../../ui/canvas.js");
+const UI_ENKEON_LOGO: &[u8] = include_bytes!("../../ui/enkeon-logo.png");
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ").map(str::trim)
@@ -187,6 +197,34 @@ fn authorised(team: &Team, presented: Option<&str>) -> bool {
 }
 
 /* ---------- the Mac as a hand ---------- */
+
+/// `GET /f/<token>[?dl=1]`: a file by its signed link. Needs no other sign-in: the link is the
+/// permission, short-lived, and checked again against what the agent may read.
+async fn file_link(State(st): State<AppState>, Path(token): Path<String>, Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
+    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let download = q.contains_key("dl");
+    let team = st.team.clone();
+    let served = match tokio::task::spawn_blocking(move || team.serve_link(&token, range.as_deref(), download)).await {
+        Ok(s) => s,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let mut r = Response::builder().status(served.status);
+    for (k, v) in &served.headers {
+        r = r.header(k.as_str(), v.as_str());
+    }
+    let body = match served.file {
+        Some((path, start, len)) => {
+            use tokio::io::{AsyncReadExt, AsyncSeekExt};
+            let Ok(mut f) = tokio::fs::File::open(&path).await else { return StatusCode::NOT_FOUND.into_response() };
+            if f.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(f.take(len)))
+        }
+        None => axum::body::Body::from(served.body),
+    };
+    r.body(body).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
 
 async fn hand_next(State(st): State<AppState>, headers: HeaderMap) -> Response {
     if !authorised(&st.team, bearer(&headers)) {
@@ -459,6 +497,33 @@ async fn challenge_board(State(st): State<AppState>) -> Response {
 #[cfg(test)]
 mod hook_tests {
     use super::*;
+
+    /// The canvas's file links over real HTTP: ranges for a video, the whole file to download,
+    /// nothing for a forged link.
+    #[tokio::test]
+    async fn a_file_link_streams_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let team = Team::open(dir.path()).unwrap();
+        let work = team.paths.work("anna");
+        std::fs::create_dir_all(&work).unwrap();
+        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(work.join("talk.mp4"), &bytes).unwrap();
+        let link = team.file_link("anna", "talk.mp4", 60).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = router(team.clone());
+        tokio::spawn(async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap() });
+        let http = reqwest::Client::new();
+        let part = http.get(format!("{base}{link}")).header("Range", "bytes=1000-1999").send().await.unwrap();
+        assert_eq!(part.status(), 206);
+        assert_eq!(part.headers()["content-range"], "bytes 1000-1999/3000000");
+        assert_eq!(part.bytes().await.unwrap().to_vec(), bytes[1000..2000].to_vec());
+        let whole = http.get(format!("{base}{link}?dl=1")).send().await.unwrap();
+        assert_eq!(whole.status(), 200);
+        assert!(whole.headers()["content-disposition"].to_str().unwrap().starts_with("attachment"));
+        assert_eq!(whole.bytes().await.unwrap().len(), bytes.len(), "streamed whole");
+        assert_eq!(http.get(format!("{base}/f/not.a-link")).send().await.unwrap().status(), 403);
+    }
 
     #[tokio::test]
     async fn whatsapp_takes_only_what_meta_signed() {

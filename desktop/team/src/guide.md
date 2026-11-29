@@ -78,7 +78,8 @@ Cookie can hire with `hire_agent`. It takes a name (2–40 characters), a job (a
 A chat opens with the agent's face, name and job, then "Hired <date>". If the agent is on probation, a note follows saying changes it tries are recorded, not made.
 
 **What the chat shows**
-- **Replies** render Markdown. They can include pictures, recordings, videos, file cards (Open, Show in Finder), document cards, boards, charts, flow diagrams and forms.
+- **Replies** render Markdown. They can include pictures, recordings and videos (playing in place), cards for anything an agent made, boards, charts, flow diagrams and forms.
+- **Canvas.** A card opens the file over the chat, drawn for what it is: slides to flip and present (F), a PDF's pages, a sheet to sort and search, a picture to zoom, video and audio, a page, a web page (shown; **Run it** runs it sealed), code. Buttons: **Ask** (about it, or one slide), **Versions** (files in a world; put one back), **Save to Mac** (Downloads › Cookie), **⋯** (a link to share for a week, download).
 - **Message actions:** hovering a message shows Copy and Read aloud.
 - **Pictures from the web** load only when clicked ("Show image from …"). Wikimedia Commons pictures show at once.
 - **Other conversations:** when the agent talked with another agent, a pill like "2 messages with Writer" opens that conversation.

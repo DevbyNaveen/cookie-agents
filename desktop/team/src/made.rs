@@ -57,6 +57,35 @@ impl Team {
                 files.push((when, json!({"path": rel, "name": name, "kind": kind, "size": meta.len(), "modified": when, "given": rel.starts_with("attachments/")})));
             }
         }
+        // What it made in its Parallax worlds (a deck, a report): named `world:<id>/<path>`, so the
+        // canvas opens it where it is.
+        for (id, root) in self.own_worlds(agent) {
+            let mut stack = vec![(root.clone(), 0usize)];
+            while let Some((dir, depth)) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "__pycache__" | "checkpoints") {
+                        continue;
+                    }
+                    let Ok(ft) = e.file_type() else { continue };
+                    if ft.is_dir() {
+                        if depth < MAX_DEPTH {
+                            stack.push((e.path(), depth + 1));
+                        }
+                        continue;
+                    }
+                    let (kind, _) = crate::chatfiles::kind_of(&e.path());
+                    if !ft.is_file() || matches!(kind, "other" | "archive") {
+                        continue;
+                    }
+                    let Ok(meta) = e.metadata() else { continue };
+                    let when = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+                    let rel = e.path().strip_prefix(&root).map(|p| p.to_string_lossy().to_string()).unwrap_or(name.clone());
+                    files.push((when, json!({"path": format!("world:{id}/{rel}"), "name": name, "kind": kind, "size": meta.len(), "modified": when, "given": false, "world": id})));
+                }
+            }
+        }
         files.sort_by(|a, b| b.0.cmp(&a.0));
         let total = files.len();
         let blocks = self.workspace(agent).await.ok().and_then(|w| w["blocks"].as_array().map(|b| b.len())).unwrap_or(0);

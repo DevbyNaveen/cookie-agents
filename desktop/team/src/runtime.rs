@@ -150,6 +150,9 @@ pub(crate) fn instructions(team_names: &[(String, String)], rec: &AgentRecord, t
          plainly another kind of work, say so in one line and point to who does it.\n\
          Put drafts and results in your own folder and say where. A long result (a report, a plan, research, a spec) goes in a \
          Markdown file there, with a title and sections, and the chat gets a few lines on what's in it: the person reads the file as a page.\n\
+         Anything you make (a deck, PDF, sheet, document, picture, recording, video, page), name it in your answer by its path in \
+         backticks, like `report.pdf` or `world:<id>/deck.pptx` for a file in a world: the person sees it as a card and opens it \
+         right there, drawn for what it is, on any device. Never give a localhost or preview address for a file.\n\
          Pages and answers can hold: tables (a cell that is only a state, like Live, Missing or At risk, shows in colour); \
          callouts (`> [!NOTE]`, TIP, IMPORTANT, WARNING); a ```flow block (one step per line, `A -> B`, `A --> B` for optional, \
          `A: detail`); a ```chart block (`type: bar|line|donut`, `title: …`, then `label: number` lines or a table); a ```form block \
@@ -748,7 +751,7 @@ impl Team {
         let after_message = if inbound(&trigger) { Some(self.session_len(&rec.id).await) } else { None };
         // The documents it made in its folder, shown as pages under its answer (`chatfiles`).
         let made: Vec<String> = if status == JobStatus::Done && in_session {
-            crate::chatfiles::documents_since(&self.paths.work(&rec.id), started_at).into_iter().map(|p| p.to_string_lossy().into_owned()).collect()
+            self.made_since(&rec.id, started_at)
         } else {
             Vec::new()
         };

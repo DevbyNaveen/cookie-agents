@@ -98,6 +98,62 @@ fn open_file(agent: String, path: String, reveal: bool, team: State<'_, Arc<Team
     cmd.arg(&real).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Where a file saved to this Mac goes: `~/Downloads/Cookie/<name>`, never over another file.
+fn saved_path(name: &str) -> Result<std::path::PathBuf, String> {
+    let home = std::env::var("HOME").map_err(|_| "No home folder.")?;
+    let dir = std::path::Path::new(&home).join("Downloads").join("Cookie");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = std::path::Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty() && !n.starts_with('.')).unwrap_or_else(|| "file".into());
+    let first = dir.join(&name);
+    if !first.exists() {
+        return Ok(first);
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) => (s.to_string(), format!(".{e}")),
+        None => (name.clone(), String::new()),
+    };
+    (2..1000).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists()).ok_or_else(|| "Too many copies with that name.".into())
+}
+
+/// Save a file an agent made onto this Mac (Downloads/Cookie), from wherever the team runs.
+#[tauri::command]
+async fn save_file(link: String, name: String, team: State<'_, Arc<Team>>, place: State<'_, Where>) -> Result<String, String> {
+    let rel = link.split('?').next().unwrap_or("").to_string();
+    let token = rel.strip_prefix("/f/").ok_or("Not a file link.")?.to_string();
+    let dest = saved_path(&name)?;
+    match &place.remote {
+        Some((r, _)) => {
+            cookie_team::remote::save_link(r, &format!("{rel}?dl=1"), &dest).await?;
+        }
+        None => {
+            let served = team.serve_link(&token, None, true);
+            let Some((src, _, _)) = served.file else { return Err(String::from_utf8_lossy(&served.body).into_owned()) };
+            std::fs::copy(&src, &dest).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// A file saved to this Mac by Cookie, opened in its own app or shown in Finder: only inside
+/// Downloads/Cookie, and opening only documents and media.
+#[tauri::command]
+fn open_saved(path: String, reveal: bool) -> Result<(), String> {
+    let home = std::env::var("HOME").map_err(|_| "No home folder.")?;
+    let dir = std::path::Path::new(&home).join("Downloads").join("Cookie").canonicalize().map_err(|_| "Nothing saved yet.")?;
+    let real = std::path::Path::new(&path).canonicalize().map_err(|_| "That file isn't there.")?;
+    if !real.starts_with(&dir) {
+        return Err("Cookie only opens what it saved.".into());
+    }
+    if !reveal && !cookie_team::chatfiles::openable(&real) {
+        return Err("Cookie doesn't open that kind of file. Show it in Finder instead.".into());
+    }
+    let mut c = std::process::Command::new("open");
+    if reveal {
+        c.arg("-R");
+    }
+    c.arg(&real).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// The count on the app's icon: what waits for the person (approvals, questions, worlds). 0 clears it.
 #[tauri::command]
 fn set_badge(count: i64, app: tauri::AppHandle) -> Result<(), String> {
@@ -258,6 +314,26 @@ fn main() {
                 })
                 .build(),
         )
+        // Files from the team on this Mac, by their signed links (`cookiefile://localhost/f/<token>`):
+        // streamed in byte ranges, like the cloud team's `/f/` links. A team elsewhere serves its own.
+        .register_asynchronous_uri_scheme_protocol("cookiefile", |ctx, request, responder| {
+            let team = ctx.app_handle().try_state::<Arc<Team>>().map(|t| t.inner().clone());
+            std::thread::spawn(move || {
+                let uri = request.uri();
+                let token = uri.path().strip_prefix("/f/").unwrap_or("").to_string();
+                let download = uri.query().is_some_and(|q| q.split('&').any(|p| p == "dl=1" || p == "dl"));
+                let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let (status, headers, body) = match team {
+                    Some(t) => t.serve_link(&token, range.as_deref(), download).read(),
+                    None => (503, vec![], b"Cookie is starting.".to_vec()),
+                };
+                let mut r = tauri::http::Response::builder().status(status).header("access-control-allow-origin", "*");
+                for (k, v) in headers {
+                    r = r.header(k, v);
+                }
+                responder.respond(r.body(body).unwrap_or_default());
+            });
+        })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let team = Team::open(&dir).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
@@ -346,7 +422,7 @@ fn main() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![call, reveal, open_file, set_badge, open_window, open_url, set_glass, pick_folder, pick_files])
+        .invoke_handler(tauri::generate_handler![call, reveal, open_file, set_badge, open_window, open_url, set_glass, pick_folder, pick_files, save_file, open_saved])
         .build(tauri::generate_context!())
         .expect("Cookie could not start");
     app.run(|app, event| {

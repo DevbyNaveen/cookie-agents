@@ -230,6 +230,13 @@ pub async fn call(team: &Arc<Team>, cmd: &str, args: Value) -> Result<Value, Str
         "job_link" => ok(team.job_link(&arg::<String>(a, "id")?, &arg::<String>(a, "job")?).await),
         "mail_status" => ok(team.mail_status()),
         "chat_file" => ok(team.chat_file(&arg::<String>(a, "id")?, &arg::<String>(a, "path")?)?),
+        // The canvas: a file as what it is, drawn, its versions, and links to it.
+        "thing" => ok(team.thing(&arg::<String>(a, "id")?, &arg::<String>(a, "path")?)?),
+        "thing_draw" => ok(team.draw(&arg::<String>(a, "id")?, &arg::<String>(a, "path")?, &arg::<String>(a, "what")?).await?),
+        "thing_versions" => ok(team.versions(&arg::<String>(a, "id")?, &arg::<String>(a, "path")?)?),
+        "thing_restore" => ok(team.restore_version(&arg::<String>(a, "id")?, &arg::<String>(a, "path")?, arg::<u64>(a, "checkpoint")?)?),
+        "thing_share" => ok(team.share_link(&arg::<String>(a, "id")?, &arg::<String>(a, "path")?).await?),
+        "canvas_abilities" => ok(crate::canvas::abilities()),
         "file_changes" => ok(team.file_changes(opt::<String>(a, "id").as_deref())),
         "undo_file_change" => ok(team.undo_file_change(&arg::<String>(a, "change")?)?),
         "open_promises" => ok(team.open_promises().await),
