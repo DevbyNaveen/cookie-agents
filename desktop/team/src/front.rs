@@ -186,32 +186,21 @@ pub(crate) const BRIEFED: &str = "Cookie hired you and briefed you on the person
 const WELCOME: &str = "You were just hired onto the person's team of AI agents. Cookie, their main assistant, talked with them and briefs you below. \
 You write to the person first, in your own chat with them, before they write anything. What you say, how long it is, whether you ask them something \
 or simply start, is yours to judge from the brief and your job: open the way the best person in this job would with this particular person. \
-Promise nothing your tools can't do. You may also offer things they might send you next, in their voice, as many as are useful, or none.";
+Promise nothing your tools can't do.";
 
 impl Team {
     /// A fresh hire, briefed by Cookie, greets the person first: the brief is a
-    /// note to it (not shown), then its opening message; its three starters
-    /// replace the generic ones in the empty chat.
+    /// note to it, then its opening message.
     pub(crate) async fn welcome(&self, rec: &AgentRecord, brief: &str) -> Result<(), String> {
         let input = format!("Your name: {}\nYour job: {}\n\nCookie's brief:\n{}", rec.name, rec.job, if brief.is_empty() { "(none)" } else { brief });
-        let schema = json!({"type": "object", "properties": {
-            "hello": {"type": "string"},
-            "starters": {"type": "array", "items": {"type": "string"}, "description": "things the person might send next; as many as are useful, or none"}
-        }, "required": ["hello", "starters"], "additionalProperties": false});
+        let schema = json!({"type": "object", "properties": {"hello": {"type": "string"}}, "required": ["hello"], "additionalProperties": false});
         let v = self.side_call(rec, "writing its first message", WELCOME, input, schema).await?;
         let hello = v["hello"].as_str().map(str::trim).filter(|h| !h.is_empty()).ok_or("It wrote no greeting.")?.to_string();
-        let starters: Vec<String> = v["starters"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).map(|s| util::clip(s.trim(), 120)).filter(|s| !s.is_empty()).take(6).collect();
         let mut session = cookie_harness::Session::open(self.paths.session(&rec.id)).await.map_err(|e| e.to_string())?;
         let note = format!("{BRIEFED}{}", if brief.is_empty() { "(no brief)" } else { brief });
         session.append(cookie_harness::Message::harness_note(note)).await.map_err(|e| e.to_string())?;
         session.append(cookie_harness::Message::opening(hello)).await.map_err(|e| e.to_string())?;
-        util::write_json(&self.paths.agent(&rec.id).join("starters.json"), &starters)?;
         Ok(())
-    }
-
-    /// What the person might say first to this agent: its own, or none.
-    pub fn starters(&self, id: &str) -> Vec<String> {
-        util::read_json(&self.paths.agent(id).join("starters.json"))
     }
 }
 

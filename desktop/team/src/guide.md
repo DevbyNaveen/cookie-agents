@@ -110,9 +110,6 @@ The composer sits at the bottom of a chat. Its placeholder reads "Message <name>
 - **Agent working, box empty:** ■ stops the agent.
 - **Agent working, text typed:** the text is added to the job in flight (see stop-and-steps).
 
-**Before the first message**
-In a chat the person hasn't written in yet, suggestion buttons appear above the box. They are the starters the agent wrote when hired, or else three generic ones: "Where should we start?", "First step: …" and "What do you need from me?". Clicking one fills the box.
-
 Under the box sit two chips: permissions on the left and model on the right.
 
 ## attachments | Adding files, photos, folders and apps (+ menu)

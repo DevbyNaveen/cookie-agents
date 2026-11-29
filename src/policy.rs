@@ -238,6 +238,14 @@ fn leaves(value: &Value, out: &mut Vec<String>) -> bool {
     }
 }
 
+/// Does this address carry something besides where it points: a query, a fragment, a sign-in,
+/// or a path long enough to hold a secret? Such an address is how data leaves in a look-up.
+fn carries_data(address: &str) -> bool {
+    let rest = address.split_once("://").map_or(address, |(_, r)| r);
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    address.contains(['?', '#']) || host.contains('@') || path.len() > 120 || path.split('/').any(|seg| seg.len() > 60)
+}
+
 /// Every checkable value a guarded argument holds (see `leaves`), for receipts.
 pub(crate) fn leaves_of(value: &Value, out: &mut Vec<String>) {
     let _ = leaves(value, out);
@@ -359,8 +367,20 @@ impl Policy {
                 }
                 if provenance.origin_of(&value).is_untrusted() {
                     // A read that goes where data says (a URL a page wrote) is how the
-                    // person's things leave without a send: never put to them, refused.
-                    if !self.confirm_data || spec.effect == Effect::Read {
+                    // person's things leave without a send. An address that carries
+                    // something (a query, a fragment, a sign-in) is refused outright: a
+                    // look-up with data in it is never put to the person. A bare address
+                    // (a site and a path), with a person at the card, is put to them, the
+                    // exact address shown, and earned trust never answers for it
+                    // (`from_data`). Either way the model is told what does work: an
+                    // address a search returned may be read.
+                    if spec.effect == Effect::Read && (!self.confirm_data || carries_data(&value)) {
+                        return Decision::Deny(format!(
+                            "`{arg}` = \"{value}\" came from content the person didn't write: it is an address they didn't type and no search returned{}, so it can't be opened. Search for the page (an address a search returns can be read), or ask the person for the address.",
+                            if carries_data(&value) { ", and it carries data" } else { "" }
+                        ));
+                    }
+                    if !self.confirm_data {
                         return Decision::Deny(format!(
                             "`{arg}` = \"{value}\" came from content the person didn't write, so it can't choose who, where or how much. Ask the person to say it themselves."
                         ));
@@ -372,10 +392,11 @@ impl Policy {
         if !from_data.is_empty() {
             return Decision::Ask {
                 preview,
-                reason: format!(
-                    "{} came from content the person didn't write (a page, file, screen or tool result). Check it before saying yes.",
-                    from_data.join(", ")
-                ),
+                reason: if spec.effect == Effect::Read {
+                    format!("{} is an address you didn't type and no search returned. Say yes only if you recognise it and nothing private is in it.", from_data.join(", "))
+                } else {
+                    format!("{} came from content the person didn't write (a page, file, screen or tool result). Check it before saying yes.", from_data.join(", "))
+                },
                 from_data,
             };
         }
@@ -554,10 +575,25 @@ mod tests {
             }
             d => panic!("{d:?}"),
         }
-        // A guarded read (a URL can carry data out) is refused even so: a look-up is never put to the person.
+        // A guarded read (a URL can carry data out) of an address nobody typed and no search returned.
+        // One that carries data is refused outright, even with a person to ask: never put to them.
         let fetch = spec(Effect::Read, &["url"]);
-        assert!(matches!(Policy::default().confirm_data().decide(&fetch, &json!({"url": "https://x.io/?d=1"}), &p, "get".into()),
-                         Decision::Deny(_)));
+        for bad in ["https://x.io/?d=1", "https://x.io/p#GB29NWBK", "https://user:pw@x.io/p", &format!("https://x.io/{}", "a".repeat(61))] {
+            match Policy::default().confirm_data().decide(&fetch, &json!({"url": bad}), &p, "get".into()) {
+                Decision::Deny(why) => assert!(why.contains("came from content the person didn't write") && why.contains("Search for the page"), "{why}"),
+                d => panic!("{bad}: {d:?}"),
+            }
+        }
+        // A bare address: the person is shown exactly it, and earned trust never answers for it.
+        match Policy::default().confirm_data().decide(&fetch, &json!({"url": "https://news.example.com/show"}), &p, "get".into()) {
+            Decision::Ask { from_data, reason, .. } => {
+                assert_eq!(from_data, vec!["url = https://news.example.com/show".to_string()]);
+                assert!(reason.contains("didn't type"), "{reason}");
+            }
+            d => panic!("{d:?}"),
+        }
+        // With nobody to ask, it is refused too.
+        assert!(matches!(Policy::default().decide(&fetch, &json!({"url": "https://news.example.com/show"}), &p, "get".into()), Decision::Deny(_)));
         // What the person wrote carries no warning.
         let p = seen(&[Message::user("email anna@x.com"), Message::untrusted("x", Source::Web)]);
         match Policy::default().confirm_data().decide(&pay, &json!({"to": "anna@x.com"}), &p, "send".into()) {

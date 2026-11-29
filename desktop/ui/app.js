@@ -327,7 +327,6 @@ async function openAgent(id) {
   for (const job of live.values()) if (job.agent === r.id && !job.inbound && job.acc) dropSaidSoFar(job);
   // Until the person has written: a new hire may have greeted them first.
   // The replies the agent offers for this moment (its own; gone once you write).
-  renderSuggest(r, !busy.has(r.id) && needsOf(r.id).count === 0);
   // What it holds for you sits at the end of its chat (today.js), then what waits for your yes.
   const desk = el("div", "desk");
   desk.id = "desk";
@@ -339,25 +338,6 @@ async function openAgent(id) {
   for (const job of live.values()) if (job.agent === r.id) attachLive(job);
   scrollDown(true);
   $("input").focus();
-}
-
-/** Starters for a chat the person hasn't written in: the agent's own (written when it was hired), else from its job. Click one to fill the box. */
-async function renderSuggest(r, show) {
-  const box = $("suggest");
-  box.hidden = true;
-  if (!show) return;
-  const own = await call("starters", { id: r.id }).catch(() => []);
-  if (current?.id !== r.id) return;
-  // Only what the agent itself wrote for this person: no stock lines stand in for it.
-  if (!own.length) return;
-  const ideas = own;
-  box.hidden = false;
-  box.replaceChildren(...ideas.map((t) => {
-    const b = el("button", null, t);
-    b.type = "button";
-    b.onclick = () => { $("input").value = t; autosize(); syncSend(); $("input").focus(); };
-    return b;
-  }));
 }
 
 function renderLog(r, lines) {
@@ -1708,7 +1688,6 @@ function onTeamEvent(ev) {
       live.delete(ev.job);
       busy.delete(ev.agent);
       // It finished: whatever replies it chose to offer for this moment appear under the chat.
-      if (current?.id === ev.agent && view === "chat") setTimeout(() => { if (current?.id === ev.agent && !busy.has(ev.agent)) renderSuggest(current, needsOf(ev.agent).count === 0); }, 300);
       for (const t of job.threads?.values() ?? []) if (threadLive(t)) { t.state = ev.status === "stopped" ? "stopped" : "failed"; t.end = Date.now(); }
       for (const g of job.groups ?? []) { for (const s of g.steps.values()) s.end ??= Date.now(); g.closed = true; paintGroup(g); }
       allFaces(ev.agent, (f) => f.tool(null));

@@ -141,7 +141,6 @@ pub async fn call(team: &Arc<Team>, cmd: &str, args: Value) -> Result<Value, Str
 
         /* jobs */
         "history" => ok(team.history(&arg::<String>(a, "id")?).await?),
-        "starters" => ok(team.starters(&arg::<String>(a, "id")?)),
         "line" => {
             let id = arg::<String>(a, "id")?;
             let ok_id = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
