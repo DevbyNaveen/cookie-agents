@@ -46,12 +46,14 @@ async fn main() {
             let bind = arg(&args, "--bind");
             let port = arg(&args, "--port").and_then(|p| p.parse::<u16>().ok());
             let public = arg(&args, "--public-url");
+            let apps = arg(&args, "--apps-url");
             let s = team
                 .update_settings(|s| {
                     s.server.enabled = true;
                     if let Some(b) = bind { s.server.bind = b; }
                     if let Some(p) = port { s.server.port = p; }
                     if public.is_some() { s.server.public_url = public.map(|u| u.trim_end_matches('/').to_string()); }
+                    if apps.is_some() { s.server.apps_url = apps.map(|u| u.trim_end_matches('/').to_string()); }
                 })
                 .await
                 .expect("settings");

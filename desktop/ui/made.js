@@ -121,6 +121,28 @@ function renderMade() {
   const d = madeData;
   if (!d) body.append(el("p", "made-empty", "Loading…"));
   else {
+    // Sites it put on the web, with their links and the person's controls.
+    call("sites").then((all) => {
+      const mine = (all || []).filter((x) => x.site.agent === agentId);
+      if (!mine.length || madeFor !== agentId) return;
+      const box2 = el("div", "sites-list");
+      for (const { site, links } of mine) {
+        const row = el("div", "site-row");
+        const meta = el("div", "site-meta");
+        meta.append(el("strong", null, site.title || site.slug), el("small", null, `${site.public ? "Public: anyone with the address" : "Private: only with its link"} · ${site.files} files · published ${agoShort(site.published_at)}`));
+        const url = site.public ? links.public : links.private;
+        const acts2 = el("div", "site-acts");
+        acts2.append(
+          button("Open", "quiet small", () => Api.openUrl(url).catch((e) => toast("Couldn't open it", String(e), "error"))),
+          button("Copy link", "quiet small", () => navigator.clipboard.writeText(url).then(() => toast("Link copied", url))),
+          button(site.public ? "Make private" : "Make public", "quiet small", async () => { try { await call("site_public", { site: site.slug, public: !site.public }); renderMade(); } catch (e) { toast("Couldn't change it", String(e), "error"); } }),
+          button("Unpublish", "quiet small danger", async () => { try { await call("site_unpublish", { site: site.slug }); toast("Unpublished", `${site.slug} is off the web.`, "good"); renderMade(); } catch (e) { toast("Couldn't unpublish", String(e), "error"); } }),
+        );
+        row.append(meta, acts2);
+        box2.append(row);
+      }
+      body.prepend(el("h3", "made-title", "On the web"), box2);
+    }).catch(() => {});
     const made = d.files.filter((f) => !f.given), given = d.files.filter((f) => f.given);
     const sub = (f) => `${FILE_KIND[f.kind] ?? "File"} · ${humanSize(f.size)} · ${agoShort(f.modified)}`;
     const section = (title, items) => {

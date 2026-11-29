@@ -22,9 +22,7 @@ use crate::{util, Team};
 
 pub const NAME: &str = "workers";
 /// Workers running at once in one call.
-const AT_ONCE: usize = 8;
 /// Parts one call may split into.
-const MOST_PARTS: usize = 24;
 /// Model calls one worker may make: a guard; its real limit is the job's budget, shared.
 const WORKER_STEPS: usize = 200;
 
@@ -76,17 +74,19 @@ pub struct Workers {
 
 /// The `workers` tool for an agent with worlds.
 pub(crate) fn tool_for(team: &Arc<Team>, rec: &AgentRecord, price: Option<Price>) -> Arc<dyn Tool> {
+    // How many parts, and how many at a time, is the plan's to say (`ceiling`).
+    let (most_parts, at_once) = (team.plan().parts, team.plan().parts_at_once);
     let spec = ToolSpec {
         name: NAME.into(),
         description: format!(
             "Split work into parts done at the same time by workers, each in its own instant copy of one of your Parallax worlds, \
              then merged back into it. For work with separate pieces that each make or change things (chapters, pages, modules, \
-             one sheet per region). Up to {MOST_PARTS} parts, {AT_ONCE} at a time. You get each worker's report and what merged; a file \
+             one sheet per region). Up to {most_parts} parts, {at_once} at a time. You get each worker's report and what merged; a file \
              two workers changed differently is left as it was and named, for you to settle. The merge can be rewound."
         ),
         schema: json!({"type": "object", "properties": {
             "world": {"type": "string", "description": "the world to split the work over (its id)"},
-            "parts": {"type": "array", "maxItems": MOST_PARTS, "items": {"type": "object", "properties": {
+            "parts": {"type": "array", "maxItems": most_parts, "items": {"type": "object", "properties": {
                 "title": {"type": "string", "description": "3 to 6 words"},
                 "task": {"type": "string", "description": "the whole part, with what done looks like and which files are its own"}
             }, "required": ["title", "task"]}}
@@ -127,7 +127,7 @@ impl Tool for Workers {
             .flatten()
             .filter_map(|p| Some((p["title"].as_str()?.trim().to_string(), p["task"].as_str()?.trim().to_string())))
             .filter(|(_, t)| !t.is_empty())
-            .take(MOST_PARTS)
+            .take(team.plan().parts)
             .collect();
         if parts.len() < 2 {
             return Err("Give at least two parts; one part is just your own work.".into());
@@ -137,7 +137,7 @@ impl Tool for Workers {
         for (title, _) in &parts {
             forks.push(px.worlds.fork(&base, Some(&format!("{} · {title}", world.name)))?.id);
         }
-        let gate = Arc::new(Semaphore::new(AT_ONCE));
+        let gate = Arc::new(Semaphore::new(team.plan().parts_at_once.max(1)));
         let runs = parts.iter().zip(&forks).enumerate().map(|(i, ((title, task), fork))| {
             let gate = gate.clone();
             let tools = bound_tools(&self.team, &self.agent, fork);

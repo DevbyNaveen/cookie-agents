@@ -1578,6 +1578,14 @@ a.doc-btn { display: inline-flex; align-items: center; text-decoration: none; co
 .replay-pick-list small { color: var(--text-3); font-size: 12px; }
 .replay-btn { margin-left: 6px; }
 
+/* published sites */
+.sites-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 18px; }
+.site-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 14px; background: var(--raise); border: 1px solid var(--line); flex-wrap: wrap; }
+.site-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.site-meta small { color: var(--text-3); font-size: 12.5px; }
+.site-acts { display: flex; gap: 4px; flex-wrap: wrap; }
+.site-acts .danger { color: var(--danger); }
+
 /* live sheets */
 .live-sheet { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; background: var(--rail); border: 1px solid var(--line); font-size: 13px; color: var(--text-2); }
 .live-sheet > span:nth-child(2) { flex: 1; }

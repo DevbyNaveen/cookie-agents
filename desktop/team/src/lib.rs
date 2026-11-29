@@ -20,6 +20,8 @@ mod guide;
 mod appsettings;
 pub mod cage;
 pub mod canvas;
+pub mod publish;
+pub mod ceiling;
 pub mod approvals;
 pub mod apps;
 pub mod made;
@@ -315,6 +317,8 @@ impl Team {
         self.spawn_computer_watch();
         // Live sheets brought up to date on their schedules.
         self.spawn_live();
+        // Long jobs agents left running in their vaults.
+        self.spawn_job_watch();
         // Agents wake when their memory changes (with Enkeon connected).
         wake::spawn(self.clone());
         // Agents' browsers close when idle.

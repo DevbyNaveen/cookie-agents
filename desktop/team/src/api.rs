@@ -53,6 +53,7 @@ pub(crate) fn apply_settings(s: &mut Settings, p: &Value) {
         if let Some(b) = v.get("bind").and_then(Value::as_str) { s.server.bind = b.trim().to_string(); }
         if let Some(n) = v.get("port").and_then(Value::as_u64) { s.server.port = n.clamp(1024, 65535) as u16; }
         if let Some(u) = v.get("public_url") { s.server.public_url = u.as_str().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty()); }
+        if let Some(u) = v.get("apps_url") { s.server.apps_url = u.as_str().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| u.starts_with("https://") || u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost")); }
     }
 }
 
@@ -246,6 +247,10 @@ pub async fn call(team: &Arc<Team>, cmd: &str, args: Value) -> Result<Value, Str
         "live_sheets" => ok(team.live_sheets().into_iter().filter(|l| opt::<String>(a, "id").is_none_or(|id| l.agent == id)).collect::<Vec<_>>()),
         "live_refresh" => ok(team.live_refresh(&arg::<String>(a, "live")?).await?),
         "live_stop" => ok(team.live_stop(&arg::<String>(a, "live")?)?),
+        "plan" => ok(json!({"plan": team.plan(), "long_jobs": team.watched_jobs()})),
+        "sites" => { let base = team.apps_url().await.unwrap_or_default(); ok(team.sites().iter().map(|s| json!({"site": s, "links": team.site_links(&base, s)})).collect::<Vec<_>>()) }
+        "site_public" => ok(team.set_site_public(&arg::<String>(a, "site")?, arg::<bool>(a, "public")?, None).await?),
+        "site_unpublish" => ok(team.unpublish_site(&arg::<String>(a, "site")?, None)?),
         "deck_source" => ok(team.deck_source(&arg::<String>(a, "id")?, &arg::<String>(a, "path")?)?),
         "deck_save" => ok(team.deck_save(&arg::<String>(a, "id")?, &arg::<String>(a, "path")?, arg::<Value>(a, "deck")?).await?),
         "slide_shapes" => ok(team.slide_shapes(&arg::<String>(a, "id")?, &arg::<String>(a, "path")?, arg::<usize>(a, "slide")?)?),

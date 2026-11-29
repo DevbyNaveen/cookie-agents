@@ -106,6 +106,10 @@ pub async fn sleep_quiet(home: &Path, idle_secs: u64, owner: Option<&str>) -> Ve
     let mut slept = Vec::new();
     for k in quiet {
         if let Some((o, n)) = k.split_once('/') {
+            // A vault with a job still running is working, not idle (the check itself counts as use).
+            if owner.is_none() && jobs_running(home, o, n).await > 0 {
+                continue;
+            }
             if sleep(home, o, n).await.is_ok() {
                 used().lock().unwrap().remove(&k);
                 slept.push(k.clone());
@@ -172,7 +176,49 @@ pub async fn list(home: &Path, owner: &str) -> Value {
 
 /// Open a vault: wake it from its snapshot, or boot it fresh (the first time, its disk is copied from the image).
 pub async fn open(home: &Path, owner: &str, name: &str, network: Option<bool>) -> Result<Value, String> {
+    open_sized(home, owner, name, network, None).await
+}
+
+/// How big a vault may be on this host: `PARALLAX_VAULT_MAX_CPUS` / `PARALLAX_VAULT_MAX_MEM_MIB`,
+/// else every core and three quarters of the host's memory.
+pub fn host_max() -> (u8, u32) {
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
+    let cores = std::thread::available_parallelism().map(|n| n.get() as u64).unwrap_or(2);
+    let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| t.lines().find(|l| l.starts_with("MemTotal:")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())).map(|kb| kb / 1024 * 3 / 4).unwrap_or(2048);
+    (env("PARALLAX_VAULT_MAX_CPUS").unwrap_or(cores).clamp(1, 32) as u8, env("PARALLAX_VAULT_MAX_MEM_MIB").unwrap_or(mem).clamp(512, 262_144) as u32)
+}
+
+/// A size asked for (`cpus`, `memory_gb`), held to what this host allows.
+pub fn size_of(want: Option<(u64, f64)>, kept: Option<(u8, u32)>) -> (u8, u32) {
+    let (max_c, max_m) = host_max();
+    let (c, m) = match (want, kept) {
+        (Some((c, gb)), _) => (c, (gb * 1024.0) as u64),
+        (None, Some((c, m))) => (c as u64, m as u64),
+        (None, None) => (2, 4096),
+    };
+    (c.clamp(1, max_c as u64) as u8, m.clamp(512, max_m as u64) as u32)
+}
+
+fn kept_size(dir: &Path) -> Option<(u8, u32)> {
+    let t = std::fs::read_to_string(dir.join("size")).ok()?;
+    let mut it = t.split_whitespace();
+    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+}
+
+/// Open a vault, at a size when one is asked for (a new vault's size, kept from then on; an
+/// existing one keeps its own: `resize` changes it).
+pub async fn open_sized(home: &Path, owner: &str, name: &str, network: Option<bool>, size: Option<(u64, f64)>) -> Result<Value, String> {
     let name = clean(name)?;
+    {
+        let dir = dir_of(home, owner, &name);
+        if !dir.join("disk.ext4").exists() {
+            if let Some(want) = size {
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let (c, m) = size_of(Some(want), None);
+                std::fs::write(dir.join("size"), format!("{c} {m}")).map_err(|e| e.to_string())?;
+            }
+        }
+    }
     let k = key(owner, &name);
     // Still writing itself to disk: wait for that (at most three minutes).
     for _ in 0..360 {
@@ -236,7 +282,8 @@ async fn open_inner(home: &Path, owner: &str, name: &str, k: &str, network: Opti
     if let Some(n) = &net {
         tap_up(n).await?;
     }
-    let image = VaultImage { kernel, rootfs: disk, vcpus: 2, mem_mib: 2048 };
+    let (vcpus, mem_mib) = size_of(None, kept_size(&dir));
+    let image = VaultImage { kernel, rootfs: disk, vcpus, mem_mib };
     let (state, mem) = (dir.join("state"), dir.join("mem"));
     // A stale socket from before would stop Firecracker from binding it again.
     let rt = dir.join("run");
@@ -258,7 +305,7 @@ async fn open_inner(home: &Path, owner: &str, name: &str, k: &str, network: Opti
         return Err("The vault started but its agent never answered.".into());
     }
     running().lock().await.insert(k.to_string(), Arc::new(v));
-    Ok(json!({"vault": name, "state": "awake", "network": net.is_some(), "how": if restored { "woke from its snapshot" } else if fresh { "booted for the first time" } else { "booted" }, "ms": started.elapsed().as_millis() as u64}))
+    Ok(json!({"vault": name, "state": "awake", "cpus": vcpus, "memory_gb": (mem_mib as f64 / 102.4).round() / 10.0, "network": net.is_some(), "how": if restored { "woke from its snapshot" } else if fresh { "booted for the first time" } else { "booted" }, "ms": started.elapsed().as_millis() as u64}))
 }
 
 /// Run a shell command in a vault (its desktop is `DISPLAY=:0`). Output is cut at 16 KB.
@@ -293,6 +340,125 @@ pub async fn look(home: &Path, owner: &str, name: &str, app: Option<&str>) -> Re
 pub async fn act(home: &Path, owner: &str, name: &str, app: Option<&str>, steps: &Value) -> Result<Value, String> {
     let app = app.map(|a| format!(" --app {}", sh_quote(a))).unwrap_or_default();
     run(home, owner, name, &format!("hands act{app} --steps {}", sh_quote(&steps.to_string())), 50).await
+}
+
+/// Change a vault's size: processors, memory, and (only ever larger) its disk. It restarts:
+/// its disk and everything installed stay; what was running in memory does not.
+pub async fn resize(home: &Path, owner: &str, name: &str, cpus: Option<u64>, memory_gb: Option<f64>, disk_gb: Option<u64>) -> Result<Value, String> {
+    let name = clean(name)?;
+    let dir = dir_of(home, owner, &name);
+    let disk = dir.join("disk.ext4");
+    if !disk.exists() {
+        return Err("There is no such vault yet: open it first (it can be opened at a size).".into());
+    }
+    let k = key(owner, &name);
+    if jobs_running(home, owner, &name).await > 0 {
+        return Err("A job is running in that vault; resizing restarts it. Stop the job or wait for it.".into());
+    }
+    if let Some(v) = take(&k).await {
+        v.stop().await;
+    }
+    let _ = std::fs::remove_file(dir.join("state"));
+    let _ = std::fs::remove_file(dir.join("mem"));
+    let now = kept_size(&dir).unwrap_or((2, 2048));
+    let (c, m) = size_of(Some((cpus.unwrap_or(now.0 as u64), memory_gb.unwrap_or(now.1 as f64 / 1024.0))), None);
+    std::fs::write(dir.join("size"), format!("{c} {m}")).map_err(|e| e.to_string())?;
+    let mut grown = None;
+    if let Some(gb) = disk_gb {
+        let have = std::fs::metadata(&disk).map(|m| m.len()).unwrap_or(0);
+        let max = std::env::var("PARALLAX_VAULT_MAX_DISK_GB").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(200);
+        let want = gb.min(max) * 1024 * 1024 * 1024;
+        if want > have {
+            let sh = |c: String| async move { tokio::process::Command::new("sh").arg("-c").arg(c).output().await.map(|o| o.status.success()).unwrap_or(false) };
+            let d = sh_quote(&disk.to_string_lossy());
+            if !sh(format!("truncate -s {want} {d} && (e2fsck -fy {d} >/dev/null 2>&1; resize2fs {d} >/dev/null 2>&1)")).await {
+                return Err("The disk couldn't be made larger on this host.".into());
+            }
+            grown = Some(gb.min(max));
+        }
+    }
+    let (max_c, max_m) = host_max();
+    Ok(json!({"vault": name, "cpus": c, "memory_gb": (m as f64 / 102.4).round() / 10.0, "disk_gb": grown, "most_here": {"cpus": max_c, "memory_gb": max_m / 1024}, "note": "It starts at this size the next time it's used; its disk and software are kept."}))
+}
+
+/* ---------- long jobs: started, left to run, checked on ---------- */
+
+const JOBS: &str = "/var/cookie-jobs";
+
+fn job_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Start a command that keeps running after the call returns (hours, days): its output goes
+/// to a log, its exit code is kept, and the vault stays awake while it runs.
+pub async fn job_start(home: &Path, owner: &str, name: &str, command: &str, label: Option<&str>) -> Result<Value, String> {
+    let id = format!("job-{}", crate::util::random_hex(4));
+    let label: String = label.unwrap_or("").chars().filter(|c| !c.is_control()).take(80).collect();
+    let script = format!(
+        "mkdir -p {JOBS} && cd /root && printf %s {} > {JOBS}/{id}.label && date +%s > {JOBS}/{id}.start &&          setsid -f sh -c {} > {JOBS}/{id}.log 2>&1 </dev/null && sleep 0.3 && echo started",
+        sh_quote(&label),
+        sh_quote(&format!("echo $$ > {JOBS}/{id}.pid; ( {command} ); echo $? > {JOBS}/{id}.exit; date +%s > {JOBS}/{id}.end")),
+    );
+    let r = run(home, owner, name, &script, 20).await?;
+    if r["code"] != 0 {
+        return Err(format!("The job couldn't start: {}", r["output"].as_str().unwrap_or("")));
+    }
+    Ok(json!({"job": id, "vault": clean(name)?, "state": "running", "note": "It keeps running on its own. Check it with parallax_vault_job; you are told when it ends."}))
+}
+
+/// One job: running or done, its exit code, how long, and the end of its log.
+pub async fn job(home: &Path, owner: &str, name: &str, id: &str, tail: u64) -> Result<Value, String> {
+    if !job_id_ok(id) {
+        return Err("Not a job id.".into());
+    }
+    let n = tail.clamp(1, 400);
+    let script = format!(
+        "cd {JOBS} 2>/dev/null || {{ echo NOJOB; exit 0; }}; [ -f {id}.start ] || {{ echo NOJOB; exit 0; }}; \
+         if [ -f {id}.exit ]; then echo STATE done $(cat {id}.exit) $(cat {id}.start) $(cat {id}.end 2>/dev/null || date +%s); \
+         elif kill -0 $(cat {id}.pid 2>/dev/null) 2>/dev/null; then echo STATE running - $(cat {id}.start) $(date +%s); \
+         else echo STATE lost - $(cat {id}.start) $(date +%s); fi; echo LABEL $(cat {id}.label 2>/dev/null); echo LOG; tail -n {n} {id}.log 2>/dev/null"
+    );
+    let r = run(home, owner, name, &script, 20).await?;
+    let out = r["output"].as_str().unwrap_or("");
+    if out.trim_start().starts_with("NOJOB") {
+        return Err("There is no such job in that vault.".into());
+    }
+    let mut lines = out.lines();
+    let state: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
+    let label = lines.next().unwrap_or("").strip_prefix("LABEL ").unwrap_or("").to_string();
+    let log: String = lines.skip(1).collect::<Vec<_>>().join("\n");
+    let num = |i: usize| state.get(i).and_then(|v| v.parse::<u64>().ok());
+    Ok(json!({
+        "job": id,
+        "state": match state.get(1).copied() { Some("done") => "done", Some("running") => "running", _ => "stopped" },
+        "exit_code": state.get(2).and_then(|v| v.parse::<i64>().ok()),
+        "seconds": num(4).zip(num(3)).map(|(e, s)| e.saturating_sub(s)),
+        "label": label,
+        "log_tail": log,
+    }))
+}
+
+/// Stop a job (it and everything it started).
+pub async fn job_stop(home: &Path, owner: &str, name: &str, id: &str) -> Result<Value, String> {
+    if !job_id_ok(id) {
+        return Err("Not a job id.".into());
+    }
+    let script = format!("p=$(cat {JOBS}/{id}.pid 2>/dev/null) && kill -TERM -- -$p 2>/dev/null; sleep 1; kill -KILL -- -$p 2>/dev/null; [ -f {JOBS}/{id}.exit ] || echo 143 > {JOBS}/{id}.exit; date +%s > {JOBS}/{id}.end; echo stopped");
+    run(home, owner, name, &script, 20).await?;
+    Ok(json!({"job": id, "state": "stopped"}))
+}
+
+/// How many jobs are running in a vault now (0 when it isn't awake: nothing runs asleep).
+pub async fn jobs_running(home: &Path, owner: &str, name: &str) -> usize {
+    let Ok(name) = clean(name) else { return 0 };
+    if !running().lock().await.contains_key(&key(owner, &name)) {
+        return 0;
+    }
+    let script = format!("n=0; for p in {JOBS}/*.pid; do [ -f $p ] || continue; [ -f ${{p%.pid}}.exit ] && continue; kill -0 $(cat $p) 2>/dev/null && n=$((n+1)); done; echo $n");
+    match run(home, owner, &name, &script, 10).await {
+        Ok(r) => r["output"].as_str().and_then(|o| o.trim().parse().ok()).unwrap_or(0),
+        Err(_) => 0,
+    }
 }
 
 /// Take a vault out of the running set and wait until no call is using it.

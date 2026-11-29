@@ -116,6 +116,14 @@ pub(crate) fn for_agent(team: &Arc<Team>, rec: &AgentRecord, trigger: &Trigger, 
     if !outside_now(trigger) {
         out.push(crate::mandates::tool_for(team, &rec.id));
     }
+    // Software it lacks, installed in its own vault after each name is checked (`ceiling`).
+    if !outside_now(trigger) && g.worlds {
+        out.push(crate::ceiling::install_tool(team, &rec.id));
+    }
+    // Sites it built, put on the web: a private link, public only with the person's yes (`publish`).
+    if !outside_now(trigger) {
+        out.extend(crate::publish::tools(team, &rec.id));
+    }
     // A sheet that keeps itself up to date from a connected database (`live`), with Apps on.
     if !outside_now(trigger) && g.apps {
         out.push(crate::live::tool_for(team, &rec.id));

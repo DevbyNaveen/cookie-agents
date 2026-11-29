@@ -219,11 +219,11 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
         // up, or else on a computer Enkeon hosts, when Cookie is signed in with Enkeon.
         if name.starts_with("parallax_vault") {
             if parallax::sizes::vault_available().is_ok() {
-                out.push(local_vault_tool(team, agent, &spec));
+                out.push(vault_tool(team, agent, &spec, "This is your own computer, on the same host as you: you are root in it, can install anything (apt, pip, npm), and it keeps its disk between jobs. Use it for any work a person would do at a Linux computer."));
             } else if team.computer().is_some() {
-                out.push(vault_tool(team, agent, &spec));
+                out.push(vault_tool(team, agent, &spec, "It runs on your cloud computer, which wakes for it (about a minute when it's asleep)."));
             } else if team.hosted_computers().is_some() {
-                out.push(crate::hosted::vault_tool(team, agent, &spec));
+                out.push(vault_tool(team, agent, &spec, crate::hosted::ABOUT));
             }
             continue;
         }
@@ -250,44 +250,26 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
     out
 }
 
-/// A vault tool run right here, on the host the team itself runs on: the agent's own Linux
-/// machine, with root, any software it installs, and the internet when it was made with it.
-fn local_vault_tool(team: &Arc<Team>, agent: &str, spec: &Value) -> Arc<dyn Tool> {
+/// A vault tool: the agent's own Linux machine, wherever it runs (`Team::vault_call`). Sizes
+/// are held to the plan; a long job it starts is watched until it ends.
+pub(crate) fn vault_tool(team: &Arc<Team>, agent: &str, spec: &Value, about: &str) -> Arc<dyn Tool> {
     let name = spec["name"].as_str().unwrap_or_default().to_string();
-    let effect = if matches!(name.as_str(), "parallax_vaults" | "parallax_vault_look") { Effect::Read } else { Effect::Write };
+    let effect = if matches!(name.as_str(), "parallax_vaults" | "parallax_vault_look" | "parallax_vault_job") { Effect::Read } else { Effect::Write };
     let (t, a, n) = (Arc::downgrade(team), agent.to_string(), name.clone());
-    let about = format!(
-        "{} This is your own computer, on the same host as you: you are root in it, can install anything (apt, pip, npm), \
-         and it keeps its disk between jobs. Use it for any work a person would do at a Linux computer.",
-        spec["description"].as_str().unwrap_or("")
-    );
-    Arc::new(tool(&name, &about, spec["inputSchema"].clone(), effect, move |args: Value| {
-        let (t, a, n) = (t.clone(), a.clone(), n.clone());
-        async move {
-            let team = t.upgrade().ok_or("Cookie is closing.")?;
-            let px = team.parallax()?;
-            let r = parallax::mcp::call(&px, &n, &args, &a).await?;
-            Ok(util::clip(&match r {
-                Value::String(s) => s,
-                v if v["output"].is_string() => format!("exit {}\n{}", v["code"], v["output"].as_str().unwrap_or("")),
-                v => serde_json::to_string_pretty(&v).unwrap_or_default(),
-            }, 30_000))
-        }
-    }))
-}
-
-/// A vault tool, run on the cloud computer as this agent (`as`): its own Linux machine with a desktop.
-fn vault_tool(team: &Arc<Team>, agent: &str, spec: &Value) -> Arc<dyn Tool> {
-    let name = spec["name"].as_str().unwrap_or_default().to_string();
-    let effect = if matches!(name.as_str(), "parallax_vaults" | "parallax_vault_look") { Effect::Read } else { Effect::Write };
-    let (t, a, n) = (Arc::downgrade(team), agent.to_string(), name.clone());
-    let about = format!("{} It runs on your cloud computer, which wakes for it (about a minute when it's asleep).", spec["description"].as_str().unwrap_or(""));
+    let about = format!("{} {about}", spec["description"].as_str().unwrap_or(""));
     Arc::new(tool(&name, &about, spec["inputSchema"].clone(), effect, move |mut args: Value| {
         let (t, a, n) = (t.clone(), a.clone(), n.clone());
         async move {
             let team = t.upgrade().ok_or("Cookie is closing.")?;
-            args["as"] = json!(a);
-            let r = team.computer_px(&n, &args).await?;
+            team.within_plan(&n, &mut args);
+            if n == "parallax_vault_job_start" {
+                team.may_start_job()?;
+            }
+            let (vault, label) = (args["name"].as_str().unwrap_or("").to_string(), args["label"].as_str().unwrap_or("").to_string());
+            let r = team.vault_call(&a, &n, args).await?;
+            if n == "parallax_vault_job_start" {
+                team.watch_job(&a, &vault, &r, &label);
+            }
             Ok(util::clip(&match r {
                 Value::String(s) => s,
                 v if v["output"].is_string() => format!("exit {}\n{}", v["code"], v["output"].as_str().unwrap_or("")),

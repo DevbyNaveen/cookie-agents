@@ -152,6 +152,8 @@ pub fn router(team: Arc<Team>) -> Router {
         .route("/hooks/routine/{id}", post(routine_hook))
         // The team over MCP, for Claude Desktop, Cursor and other AI tools (`mcp_server`).
         .route("/mcp", post(mcp))
+        // Requests on the apps address get published sites and nothing else (`publish`).
+        .layer(axum::middleware::from_fn_with_state(state.clone(), apps_host))
         .with_state(state)
 }
 
@@ -225,6 +227,34 @@ async fn file_link(State(st): State<AppState>, Path(token): Path<String>, Query(
         None => axum::body::Body::from(served.body),
     };
     r.body(body).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// On the apps address, only published sites are served: never the team's own pages or API.
+async fn apps_host(State(st): State<AppState>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let apps = st.team.settings().await.server.apps_url.unwrap_or_default();
+    let apps_host = apps.split("://").nth(1).unwrap_or("").trim_end_matches('/').to_ascii_lowercase();
+    if apps_host.is_empty() || host != apps_host {
+        return next.run(req).await;
+    }
+    let path = req.uri().path().to_string();
+    if path == "/healthz" {
+        return "ok".into_response();
+    }
+    match st.team.site_file(&path) {
+        Ok((file, media, private)) => match tokio::fs::read(&file).await {
+            Ok(bytes) => {
+                let mut r = Response::builder().status(200).header(header::CONTENT_TYPE, media).header("x-content-type-options", "nosniff").header("referrer-policy", "no-referrer").header(header::CACHE_CONTROL, "no-cache");
+                if private {
+                    r = r.header("x-robots-tag", "noindex, nofollow");
+                }
+                r.body(axum::body::Body::from(bytes)).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+            }
+            Err(_) => StatusCode::NOT_FOUND.into_response(),
+        },
+        Err(301) => axum::response::Redirect::permanent(&format!("{path}/")).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "There is no site here.").into_response(),
+    }
 }
 
 async fn hand_next(State(st): State<AppState>, headers: HeaderMap) -> Response {

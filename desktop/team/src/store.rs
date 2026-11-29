@@ -224,11 +224,13 @@ pub struct Server {
     pub port: u16,
     /// The public address other agents use to reach yours (for invites).
     pub public_url: Option<String>,
+    /// The separate address sites agents publish are served from (`publish`).
+    pub apps_url: Option<String>,
 }
 
 impl Default for Server {
     fn default() -> Self {
-        Self { enabled: false, bind: "127.0.0.1".into(), port: 4519, public_url: None }
+        Self { enabled: false, bind: "127.0.0.1".into(), port: 4519, public_url: None, apps_url: None }
     }
 }
 

@@ -120,7 +120,8 @@ pub(crate) fn side_of(key: &str) -> Option<&str> {
 }
 
 /// Tools whose changes stay inside a rewindable world of the agent's own (`Policy::contained`).
-const CONTAINED: [&str; 19] = [
+const CONTAINED: [&str; 24] = [
+    "parallax_vault_open", "parallax_vault_resize", "parallax_vault_job_start", "parallax_vault_job_stop", crate::ceiling::INSTALL_TOOL,
     "workers", "race",
     "parallax_open", "parallax_fork", "parallax_do", "parallax_undo", "parallax_branch", "parallax_script", "parallax_race",
     "parallax_rewind", "parallax_discard", "parallax_vault_run", "parallax_vault_launch", "parallax_vault_act", "parallax_vault_sleep",
@@ -153,6 +154,12 @@ pub(crate) fn instructions(team_names: &[(String, String)], rec: &AgentRecord, t
          Anything you make (a deck, PDF, sheet, document, picture, recording, video, page), name it in your answer by its path in \
          backticks, like `report.pdf` or `world:<id>/deck.pptx` for a file in a world: the person sees it as a card and opens it \
          right there, drawn for what it is, on any device. Never give a localhost or preview address for a file.\n\
+         Never answer that you lack a tool, a program or a big enough computer: get it. In your vault (your own Linux computer) you \
+         are root: install what the job needs (vault_install for packages, its shell for anything else), open or resize it to the size \
+         the work needs, and run anything long as a job (parallax_vault_job_start), which you are told about when it ends. Something \
+         you built that should be on the web: publish_site. Only say you can't when you tried and it truly can't be had.\n\
+         Booking, buying and paying: do the whole of it yourself up to the last step (find it, compare, fill the forms), then make \
+         the paying or confirming call: the person sees exactly what, from whom and the total, and says yes or no there.\n\
          Pages and answers can hold: tables (a cell that is only a state, like Live, Missing or At risk, shows in colour); \
          callouts (`> [!NOTE]`, TIP, IMPORTANT, WARNING); a ```flow block (one step per line, `A -> B`, `A --> B` for optional, \
          `A: detail`); a ```chart block (`type: bar|line|donut`, `title: …`, then `label: number` lines or a table); a ```form block \
@@ -298,6 +305,8 @@ impl Team {
             .always_ask(crate::mandates::PROPOSE_TOOL)
             // A standing query on the company's data: the person agrees to it, query and schedule, once (`live`).
             .always_ask(crate::live::MAKE_TOOL)
+            // Open to anyone on the web: the person's yes every time (`publish`).
+            .always_ask(crate::publish::PUBLIC_TOOL)
             // Money, machines and calls: the person's yes every time, whatever trust was earned (`services`).
             .always_ask(crate::services::ACT_TOOL)
             .always_ask(crate::services::CALL_TOOL)

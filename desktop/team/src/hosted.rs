@@ -13,10 +13,12 @@
 //! Each agent keeps its own vaults: a vault's name on the host starts with a
 //! short mark of the agent's id, which only that agent's tools add and read.
 
+#[cfg(test)]
 use std::sync::Arc;
 use std::time::Duration;
 
-use cookie_harness::tool::{tool, Effect, Tool};
+#[cfg(test)]
+use cookie_harness::tool::Tool;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -107,41 +109,37 @@ impl Team {
     }
 }
 
-/// A vault tool, run on a computer Enkeon hosts, as this agent.
-pub(crate) fn vault_tool(team: &Arc<Team>, agent: &str, spec: &Value) -> Arc<dyn Tool> {
-    let name = spec["name"].as_str().unwrap_or_default().to_string();
-    let effect = if matches!(name.as_str(), "parallax_vaults" | "parallax_vault_look") { Effect::Read } else { Effect::Write };
-    let (t, a, n) = (Arc::downgrade(team), agent.to_string(), name.clone());
-    let about = format!(
-        "{} It runs on a computer Enkeon hosts for you: you are root in it, can install anything, and it keeps its disk between jobs. \
-         It counts against the person's monthly computer-hours while awake, and sleeps by itself when idle; put it to sleep when you're done. \
-         One command may run at most 50 seconds: start a longer job in the background (`nohup make > build.log 2>&1 &`) and check its log.",
-        spec["description"].as_str().unwrap_or("")
-    );
-    Arc::new(tool(&name, &about, spec["inputSchema"].clone(), effect, move |mut args: Value| {
-        let (t, a, n) = (t.clone(), a.clone(), n.clone());
-        async move {
-            let team = t.upgrade().ok_or("Cookie is closing.")?;
-            if let Some(v) = args["name"].as_str().map(str::to_string) {
-                args["name"] = json!(host_name(&a, &v));
+/// One vault call on a computer Enkeon hosts, as this agent: its vaults carry its mark on the
+/// host, added on the way in and taken off on the way out.
+pub(crate) async fn call(team: &Team, agent: &str, tool: &str, mut args: Value) -> Result<Value, String> {
+    if let Some(v) = args["name"].as_str().map(str::to_string) {
+        args["name"] = json!(host_name(agent, &v));
+    }
+    if tool == "parallax_vault_run" {
+        args["timeout"] = json!(args["timeout"].as_u64().unwrap_or(MOST_COMMAND_SECS).clamp(1, MOST_COMMAND_SECS));
+    }
+    let prefix = format!("{}-", mark(agent));
+    Ok(match team.hosted_px(tool, &args).await? {
+        r if tool == "parallax_vaults" => own_vaults(agent, &r),
+        Value::String(s) => Value::String(s.replace(&prefix, "")),
+        mut v => {
+            if let Some(name) = v["vault"].as_str().and_then(|s| s.strip_prefix(&prefix)).map(str::to_string) {
+                v["vault"] = json!(name);
             }
-            if n == "parallax_vault_run" {
-                args["timeout"] = json!(args["timeout"].as_u64().unwrap_or(MOST_COMMAND_SECS).clamp(1, MOST_COMMAND_SECS));
-            }
-            let r = team.hosted_px(&n, &args).await?;
-            let r = if n == "parallax_vaults" { own_vaults(&a, &r) } else { r };
-            Ok(util::clip(&match r {
-                Value::String(s) => s.replace(&format!("{}-", mark(&a)), ""),
-                v if v["output"].is_string() => format!("exit {}\n{}", v["code"], v["output"].as_str().unwrap_or("")),
-                mut v => {
-                    if let Some(name) = v["vault"].as_str().and_then(|s| s.strip_prefix(&format!("{}-", mark(&a)))).map(str::to_string) {
-                        v["vault"] = json!(name);
-                    }
-                    serde_json::to_string_pretty(&v).unwrap_or_default()
-                }
-            }, 30_000))
+            v
         }
-    }))
+    })
+}
+
+/// What an agent is told about a vault on a computer Enkeon hosts.
+pub(crate) const ABOUT: &str = "It runs on a computer Enkeon hosts for you: you are root in it, can install anything, and it keeps its disk between jobs. \
+     It counts against the person's monthly computer-hours while awake, and sleeps by itself when idle; put it to sleep when you're done. \
+     One command may run at most 50 seconds: anything longer is a job (parallax_vault_job_start), which runs on for hours and tells you when it ends.";
+
+/// A vault tool, run on a computer Enkeon hosts, as this agent.
+#[cfg(test)]
+pub(crate) fn vault_tool(team: &Arc<Team>, agent: &str, spec: &Value) -> Arc<dyn Tool> {
+    crate::computer::vault_tool(team, agent, spec, ABOUT)
 }
 
 #[cfg(test)]
