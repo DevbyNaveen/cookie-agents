@@ -247,7 +247,8 @@ pub async fn call(team: &Arc<Team>, cmd: &str, args: Value) -> Result<Value, Str
         "live_sheets" => ok(team.live_sheets().into_iter().filter(|l| opt::<String>(a, "id").is_none_or(|id| l.agent == id)).collect::<Vec<_>>()),
         "live_refresh" => ok(team.live_refresh(&arg::<String>(a, "live")?).await?),
         "live_stop" => ok(team.live_stop(&arg::<String>(a, "live")?)?),
-        "plan" => ok(json!({"plan": team.plan(), "long_jobs": team.watched_jobs()})),
+        "plan" => ok(json!({"plan": team.sync_plan().await, "long_jobs": team.watched_jobs(), "sites": team.sites().len()})),
+        "buy_hours" => ok(team.buy_hours(arg::<u64>(a, "hours")?).await?),
         "sites" => { let base = team.apps_url().await.unwrap_or_default(); ok(team.sites().iter().map(|s| json!({"site": s, "links": team.site_links(&base, s)})).collect::<Vec<_>>()) }
         "site_public" => ok(team.set_site_public(&arg::<String>(a, "site")?, arg::<bool>(a, "public")?, None).await?),
         "site_unpublish" => ok(team.unpublish_site(&arg::<String>(a, "site")?, None)?),

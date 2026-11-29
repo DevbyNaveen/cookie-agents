@@ -71,6 +71,19 @@ impl Plan {
     }
 }
 
+/// What `plan.json` holds for a plan Enkeon gave (`GET …/parallax/usage` → `plan`): its name and
+/// the computer sizes, marked as Enkeon's. `None` when Enkeon sent no plan (an older gateway).
+pub fn plan_file(plan: &Value) -> Option<Value> {
+    let name = plan["name"].as_str().filter(|n| matches!(*n, "free" | "pro" | "max"))?;
+    let mut out = json!({"name": name, "source": "enkeon"});
+    for k in ["vault_cpus", "vault_memory_gb", "vault_disk_gb"] {
+        if plan[k].is_number() {
+            out[k] = plan[k].clone();
+        }
+    }
+    Some(out)
+}
+
 /// A long job Cookie is watching for an agent.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct Watched {
@@ -102,6 +115,66 @@ impl Team {
         let p = Plan::named(name);
         util::write_json(&self.paths.root.join("plan.json"), &json!({"name": p.name}))?;
         Ok(p)
+    }
+
+    /// Do this team's agents work on computers Enkeon hosts (no machine of its own for them)?
+    fn on_enkeon_computers(&self) -> bool {
+        parallax::sizes::vault_available().is_err() && self.computer().is_none() && self.hosted_computers().is_some()
+    }
+
+    /// The plan follows the Enkeon subscription while the team's computers are Enkeon's:
+    /// its name and sizes are what Enkeon says (and Enkeon holds every call to them itself, so
+    /// this file is what the agents are told, not the lock). On one's own hardware it is `own`.
+    /// A plan someone set by hand (no `source`) is left as it is.
+    pub async fn sync_plan(&self) -> Plan {
+        let path = self.paths.root.join("plan.json");
+        let now: Value = util::read_json(&path);
+        let from_enkeon = now["source"] == "enkeon";
+        if !self.on_enkeon_computers() {
+            if from_enkeon {
+                let _ = std::fs::remove_file(&path);
+            }
+            return self.plan();
+        }
+        if now.is_object() && !from_enkeon {
+            return self.plan();
+        }
+        if let Ok(u) = self.hosted_usage().await {
+            if let Some(next) = plan_file(&u["plan"]) {
+                if next != now {
+                    let _ = util::write_json(&path, &next);
+                    tracing::info!(plan = %next["name"], "plan follows the Enkeon subscription");
+                }
+            }
+        }
+        self.plan()
+    }
+
+    /// At start and every half hour: the plan, from the subscription.
+    pub fn spawn_plan_sync(self: &Arc<Self>) {
+        let w = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(team) = w.upgrade() else { return };
+                team.sync_plan().await;
+                drop(team);
+                tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+            }
+        });
+    }
+
+    /// Buy extra computer-hours for this month with the Enkeon project's credits. The person's
+    /// own act (Settings → Usage): never a tool an agent has.
+    pub async fn buy_hours(&self, hours: u64) -> Result<Value, String> {
+        let (base, key) = self.hosted_computers().ok_or("Sign in with Enkeon first.")?;
+        let resp = reqwest::Client::new().post(format!("{base}/hours")).bearer_auth(&key).json(&json!({"hours": hours})).timeout(Duration::from_secs(30)).send().await.map_err(|e| format!("Couldn't reach Enkeon: {}", e.without_url()))?;
+        let status = resp.status();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            let said = v.pointer("/error/message").or(v.get("error")).or(v.get("message")).and_then(Value::as_str).unwrap_or("");
+            return Err(if said.is_empty() { format!("Enkeon answered {status}.") } else { said.trim_start_matches("payment required: ").to_string() });
+        }
+        Ok(v)
     }
 
     /// One call to the agent's own computer, wherever it runs: on this host (KVM), on the
@@ -379,6 +452,21 @@ mod tests {
         util::write_json(&dir.path().join("plan.json"), &json!({"name": "free"})).unwrap();
         team.watch_job("a", "v", &json!({"job": "job-1"}), "train");
         assert!(team.may_start_job().unwrap_err().contains("free plan"));
+    }
+
+    #[tokio::test]
+    async fn the_plan_follows_enkeon_only_when_enkeon_says_one_and_a_hand_set_plan_stays() {
+        assert_eq!(plan_file(&json!({"name": "pro", "tier": "team", "hours": 40, "vault_cpus": 4, "vault_memory_gb": 16.0, "vault_disk_gb": 40})), Some(json!({"name": "pro", "source": "enkeon", "vault_cpus": 4, "vault_memory_gb": 16.0, "vault_disk_gb": 40})));
+        assert_eq!(plan_file(&Value::Null), None, "an older gateway sends no plan: nothing changes");
+        assert_eq!(plan_file(&json!({"name": "own"})), None, "Enkeon never hands out `own`");
+        // Not on Enkeon's computers: a plan Enkeon gave earlier is dropped, a hand-set one is kept.
+        let dir = tempfile::tempdir().unwrap();
+        let team = Team::open(dir.path()).unwrap();
+        util::write_json(&dir.path().join("plan.json"), &json!({"name": "free", "source": "enkeon"})).unwrap();
+        assert_eq!(team.sync_plan().await.name, "own");
+        team.set_plan("pro").unwrap();
+        assert_eq!(team.sync_plan().await.name, "pro");
+        assert!(team.buy_hours(5).await.unwrap_err().contains("Sign in"));
     }
 
     #[test]

@@ -319,6 +319,8 @@ impl Team {
         self.spawn_live();
         // Long jobs agents left running in their vaults.
         self.spawn_job_watch();
+        // The plan, from the Enkeon subscription (when its computers are Enkeon's).
+        self.spawn_plan_sync();
         // Agents wake when their memory changes (with Enkeon connected).
         wake::spawn(self.clone());
         // Agents' browsers close when idle.

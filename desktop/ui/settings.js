@@ -360,9 +360,24 @@ const SETTINGS = {
         const head = el("div", "row"); const ht = el("div", "row-text");
         ht.append(el("span", null, "Computers Enkeon hosts"), el("small", null, "Each agent's own Linux machine, kept between jobs. Asleep costs nothing."));
         head.append(ht, el("span", "status-pill" + (awake ? " ok" : ""), awake ? `${awake} awake` : "Asleep"));
+        const hp = hosted.plan;
+        // More hours for this month, paid from the Enkeon project's credits: the person's own click, confirmed.
+        const buy = hp ? button("Buy 10 more hours", "quiet small", async (e) => {
+          const cost = 10 * Number(hp.hour_credits || 0);
+          if (!(await confirmSheet("Buy 10 more computer-hours?", [`${num(cost)} credits from your Enkeon project, now`, "The hours are for this month and end with it", "Agents can wake their computers again at once"], "Buy 10 hours"))) return;
+          e.target.disabled = true; e.target.textContent = "Buying…";
+          try { const r = await call("buy_hours", { hours: 10 }); toast("10 hours added", `${r.hours_allowed} hours this month · ${num(r.credits)} credits`, "good"); } catch (err) { toast("Couldn't buy hours", String(err), "error"); }
+          openSettings("usage");
+        }) : null;
         comp.append(head,
-          setRow("This month", `${used.toFixed(1)} of ${allowed} hours on your plan${used >= allowed ? " · used up: agents can't wake one until next month or a bigger plan" : ""}`, null),
+          setRow("This month", `${used.toFixed(1)} of ${allowed} hours${hp?.hours_bought ? ` (${hp.hours} on your plan + ${hp.hours_bought} bought)` : " on your plan"}${used >= allowed ? " · used up: agents can't wake one until you buy more hours or next month" : ""}${hp ? ` · an extra hour is ${hp.hour_credits} credits` : ""}`, buy),
           setRow("Sleeps by itself", "After 10 minutes with nothing to do, and never in the middle of a command.", null));
+        if (hp) {
+          const mine = await call("plan").catch(() => null);
+          const pl = mine?.plan;
+          if (pl) comp.append(setRow(`Your plan: ${pl.name[0].toUpperCase()}${pl.name.slice(1)}`,
+            `Each agent's computer up to ${pl.vault_cpus} processors, ${pl.vault_memory_gb} GB memory, ${pl.vault_disk_gb} GB disk · ${pl.jobs_at_once} long job${pl.jobs_at_once === 1 ? "" : "s"} at once (${mine.long_jobs.length} running) · ${pl.parts_at_once} workers side by side. It follows your Enkeon subscription.`, null));
+        }
       } else comp.append(setRow("Not set up", "A machine in the cloud where agents work with the Mac closed. Sign in with Enkeon for one Enkeon hosts (hours come with your plan), or set up your own.", null));
     }
     comp.append(setRow("Worlds on this Mac", `${u.worlds_here || 0} · free: they run on your own computer`, null));
