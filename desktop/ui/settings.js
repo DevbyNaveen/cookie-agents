@@ -47,9 +47,9 @@ function keyRow(p, label, note, plain = false) {
     toast(`${label} saved`, Api.web ? "Saved on the runner." : "It's in your Keychain, not in Cookie's folder.", "good");
     refreshSettings();
   });
-  const ctl = el("div", "inline-row");
-  if (!plain) ctl.append(el("span", "status-pill" + (p.set ? " ok" : ""), p.set ? "Connected" : "Not connected"));
-  ctl.append(field, save);
+  // Three fixed columns (state, field, button), so every row's field sits under the one above.
+  const ctl = el("div", "key-ctl");
+  ctl.append(plain ? el("span") : el("span", "status-pill" + (p.set ? " ok" : ""), p.set ? "Connected" : "Not connected"), field, save);
   const r = setRow(label, note, ctl);
   if (plain) r.classList.add("sub-row");
   return r;
