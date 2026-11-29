@@ -29,6 +29,12 @@ const CHALLENGE: &[&str] = &[
     "captcha",
 ];
 
+/// How long each reader may take: this computer's own, Scrapling's fast one, its stealth browser.
+/// A page is given up on within about a minute, never the four minutes three slow tries once took.
+const HERE_SECS: u64 = 15;
+const GET_SECS: u64 = 20;
+const STEALTH_SECS: u64 = 35;
+
 /// The page text Scrapling returned, and whether it's the real page.
 fn page_of(answer: &str) -> (u64, String) {
     let v: Value = serde_json::from_str(answer).unwrap_or(Value::Null);
@@ -46,13 +52,15 @@ fn blocked(status: u64, text: &str) -> bool {
     matches!(status, 401 | 403 | 429 | 503) || text.len() < 200 && status != 200 || (text.len() < 3_000 && CHALLENGE.iter().any(|c| lower.contains(c)))
 }
 
-async fn scrapling(tool_name: &str, args: Value) -> Result<(u64, String), String> {
+async fn scrapling(tool_name: &str, args: Value, secs: u64) -> Result<(u64, String), String> {
     let e = crate::pair::enkeon().ok_or("Enkeon isn't connected.")?;
-    let client = e.client().await.map_err(|e| e.to_string())?;
-    let (text, is_error) = tokio::time::timeout(Duration::from_secs(90), client.call_tool("tool_invoke", json!({"name": tool_name, "arguments": args})))
-        .await
-        .map_err(|_| "Enkeon's reader took too long.".to_string())?
-        .map_err(|e| e.to_string())?;
+    // Connecting counts against the limit too: a reader that can't be reached is not waited on.
+    let (text, is_error) = tokio::time::timeout(Duration::from_secs(secs), async {
+        let client = e.client().await.map_err(|e| e.to_string())?;
+        client.call_tool("tool_invoke", json!({"name": tool_name, "arguments": args})).await.map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "Enkeon's reader took too long.".to_string())??;
     if is_error {
         return Err(text);
     }
@@ -65,8 +73,8 @@ async fn scrapling(tool_name: &str, args: Value) -> Result<(u64, String), String
 pub(crate) fn read_url_tool(local: Arc<dyn Tool>) -> Arc<dyn Tool> {
     let t = tool(
         "read_url",
-        "Read a web page (https) as text, through Enkeon's Scrapling: fast for most pages, and a stealth browser for sites \
-         that block bots (Cloudflare and the like). Long pages come back in parts: pass `offset` for the next part.",
+        "Read a web page (https) as text: fast for most pages, and a stealth browser for sites that block bots \
+         (Cloudflare and the like). Long pages come back in parts: pass `offset` for the next part.",
         json!({"type": "object", "properties": {
             "url": {"type": "string"},
             "offset": {"type": "integer", "description": "characters to skip, for the next part of a long page"}
@@ -79,25 +87,33 @@ pub(crate) fn read_url_tool(local: Arc<dyn Tool>) -> Arc<dyn Tool> {
                 if !url.starts_with("https://") && !url.starts_with("http://") {
                     return Err("Give a web address (https://…).".into());
                 }
+                // This computer's own reader first: most pages answer it in a second or two.
+                let here = tokio::time::timeout(Duration::from_secs(HERE_SECS), local.call(a.clone())).await;
+                match here {
+                    Ok(Ok(page)) if !blocked(200, &page) => return Ok(page),
+                    _ => {}
+                }
+                // A site that blocks or stalls a plain reader: Enkeon's Scrapling, then its stealth browser.
                 let base = json!({"url": url, "extraction_type": "markdown", "main_content_only": true});
-                let mut got = scrapling("scrapling::get", base.clone()).await;
+                let mut got = scrapling("scrapling::get", base.clone(), GET_SECS).await;
                 let mut how = "Scrapling";
-                if got.as_ref().is_ok_and(|(s, t)| blocked(*s, t)) || got.is_err() && crate::pair::enkeon().is_some() {
+                if got.as_ref().is_ok_and(|(s, t)| blocked(*s, t) || t.is_empty()) {
                     let mut stealth = base.clone();
                     stealth["wait"] = json!(6000);
                     stealth["google_search"] = json!(true);
-                    if let Ok(r) = scrapling("scrapling::stealthy_fetch", stealth).await {
+                    if let Ok(r) = scrapling("scrapling::stealthy_fetch", stealth, STEALTH_SECS).await {
                         got = Ok(r);
                         how = "Scrapling, stealth";
                     }
                 }
                 let (status, text) = match got {
                     Ok((s, t)) if !t.is_empty() && !blocked(s, &t) => (s, t),
-                    Ok((s, _)) if crate::pair::enkeon().is_some() => {
-                        // Scrapling reached the site but it refused even the stealth browser: the Mac tries.
-                        return local.call(json!({"url": url})).await.map_err(|e| format!("The site refused ({s}), and reading it here failed too: {e}"));
-                    }
-                    _ => return local.call(json!({"url": url})).await,
+                    Ok((s, _)) => return Err(format!("{url} refused to be read (status {s}), by this computer's reader and by a stealth browser. Try another source for the same facts, or a search.")),
+                    Err(e) => return Err(match here {
+                        Ok(Err(why)) => format!("{url} couldn't be read: {why}"),
+                        Ok(Ok(_)) => format!("{url} answered with a bot check, and Enkeon's reader couldn't be used ({e}). Try another source, or a search."),
+                        Err(_) => format!("{url} didn't answer within {HERE_SECS} seconds, and Enkeon's reader couldn't be used ({e}). Try another source, or a search."),
+                    }),
                 };
                 let offset = a["offset"].as_u64().unwrap_or(0) as usize;
                 let chars: Vec<char> = text.chars().collect();
