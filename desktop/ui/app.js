@@ -911,9 +911,20 @@ function approvalCard(a) {
     c.append(ch);
   }
   const bar = el("div", "approve-actions");
+  // A request whose job ended (Cookie restarted, or it was answered elsewhere) can't be answered:
+  // its card goes, and the person is told what happens next instead of a bare error.
+  const answer = async (yes) => {
+    try { await call("answer", { id: a.id, yes }); }
+    catch (e) {
+      if (!/already answered|job ended/i.test(String(e))) throw e;
+      c.remove();
+      await loadApprovals().catch(() => {});
+      toast("That request is no longer open", `${a.agent_name}'s job restarted or ended. If it still needs your yes, it asks again.`);
+    }
+  };
   bar.append(
-    button("Deny", "quiet small", () => call("answer", { id: a.id, yes: false })),
-    button("Approve", "primary small", () => call("answer", { id: a.id, yes: true })),
+    button("Deny", "quiet small", () => answer(false)),
+    button("Approve", "primary small", () => answer(true)),
   );
   c.append(bar);
   return c;
@@ -1506,6 +1517,8 @@ function onTeamEvent(ev) {
       setMood(ev.agent, "received");
       if (ev.trigger.kind === "handoff" && ev.trigger.from) glanceBetween(ev.trigger.from, ev.agent);
       // Picked up again after Cookie closed: said where it happens, before it carries on.
+      // The requests it was waiting on ended with the old run: their cards go (it asks again if it still needs a yes).
+      if (ev.resumed) loadApprovals().then(() => document.querySelectorAll(".approve-card").forEach((n) => { if (!approvals.some((x) => x.id === n.dataset.approval)) n.remove(); })).catch(() => {});
       if (ev.resumed && current?.id === chatOf(job) && view === "chat") $("log").append(event([icon("sparkle"), "Cookie closed while this was running; ", strong(agentById(ev.agent)?.name ?? "it"), " picked up where it stopped"]));
       if (current?.id === chatOf(job)) { $("suggest").hidden = true; attachLive(job); syncSend(); }
       break;
