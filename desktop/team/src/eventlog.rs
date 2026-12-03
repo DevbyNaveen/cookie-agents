@@ -20,6 +20,8 @@ use tokio::sync::broadcast;
 use crate::events::TeamEvent;
 use crate::util;
 
+/// Pieces of text as it is typed: kept only for a screen that drops off for a moment.
+const TEXT_KEPT: usize = 2_000;
 /// Events kept in memory, and the size at which the file is started anew.
 const KEPT: usize = 6_000;
 const FILE_BYTES: u64 = 16 * 1024 * 1024;

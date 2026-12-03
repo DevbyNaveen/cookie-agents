@@ -402,7 +402,7 @@ const GUEST_ANSWER: u64 = 64 * 1024 * 1024;
 #[cfg(target_os = "linux")]
 fn kept_of(mut stream: impl std::io::Read) -> Vec<u8> {
     let half = GUEST_OUTPUT / 2;
-    let (mut head, mut tail, mut left_out) = (Vec::new(), std::collections::VecDeque::new(), 0usize);
+    let (mut head, mut tail, mut left_out) = (Vec::new(), std::collections::VecDeque::<u8>::new(), 0usize);
     let mut chunk = [0u8; 16 * 1024];
     while let Ok(n) = stream.read(&mut chunk) {
         if n == 0 {

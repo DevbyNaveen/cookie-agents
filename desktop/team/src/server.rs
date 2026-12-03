@@ -153,7 +153,7 @@ pub fn router(team: Arc<Team>) -> Router {
         // The team over MCP, for Claude Desktop, Cursor and other AI tools (`mcp_server`).
         .route("/mcp", post(mcp))
         // Enkeon Build's screen (`build`): the owner's token, in a header.
-        .merge(Router::new().nest("/build", crate::build::router(state.team.clone())).layer(axum::middleware::from_fn_with_state(state.clone(), build_door)))
+        .nest_service("/build", crate::build::router(state.team.clone()).layer(axum::middleware::from_fn_with_state(state.clone(), build_door)))
         // Requests on the apps address get published sites and nothing else (`publish`).
         .layer(axum::middleware::from_fn_with_state(state.clone(), apps_host))
         .with_state(state)

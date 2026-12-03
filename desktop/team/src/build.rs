@@ -181,7 +181,7 @@ impl Team {
     }
 
     /// Keep the code as it is now. The commit, when something changed since the last.
-    async fn keep_version(self: &Arc<Self>, id: &str) -> Result<Option<String>, String> {
+    async fn keep_app_version(self: &Arc<Self>, id: &str) -> Result<Option<String>, String> {
         let script = format!(
             "[ -d {FOLDER} ] || exit 0; export GIT_DIR={VERSIONS} GIT_WORK_TREE={FOLDER}; \
              [ -d {VERSIONS} ] || {{ git init -q --bare {VERSIONS} && git config core.bare false; }}; \
@@ -197,7 +197,7 @@ impl Team {
         if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("That version can't be read.".into());
         }
-        self.keep_version(id).await?;
+        self.keep_app_version(id).await?;
         self.build_sh(id, &format!("export GIT_DIR={VERSIONS} GIT_WORK_TREE={FOLDER}; cd {FOLDER} && git read-tree -u --reset {commit}")).await?;
         // Its own start command again: what it needs may have changed with it.
         let again = format!("cd {FOLDER} && [ -f package.json ] && timeout 40 npm install --no-audit --no-fund --silent >/dev/null 2>&1; true");
@@ -225,7 +225,7 @@ impl Team {
                 a.messages[i].job = next.clone();
                 continue;
             }
-            let version = match self.keep_version(id).await {
+            let version = match self.keep_app_version(id).await {
                 Ok(Some(commit)) => {
                     let n = a.versions.last().map_or(0, |v| v.n) + 1;
                     let note = if n == 1 { "First version".to_string() } else { util::clip(a.messages[..i].iter().rev().find(|m| m.from == "you").map_or("Changed", |m| m.text.as_str()).trim(), 60) };
