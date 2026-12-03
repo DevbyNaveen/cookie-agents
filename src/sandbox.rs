@@ -634,7 +634,8 @@ mod tests {
 
         let confined = command_tool("sh", sandbox, dir.path()).unwrap().call(json!({"command": command})).await.unwrap();
         assert!(confined.contains("stdout:\nhi\n"), "{confined}");
-        assert!(confined.contains("outside=1") && !blocked.exists(), "{confined}");
+        // Shells differ in the number (dash 2, bash 1); none may say it worked.
+        assert!(!confined.contains("outside=0") && confined.contains("Read-only file system") && !blocked.exists(), "{confined}");
         // Its own empty network namespace: the host's loopback is not there.
         assert!(confined.contains("connect=1"), "{confined}");
     }
