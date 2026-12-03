@@ -287,7 +287,7 @@ impl flow::Executor for FlowExec {
     }
 
     async fn ask(&self, _: &StepCtx<'_>, question: &str) -> Result<String, String> {
-        let q = crate::workbench::Question { id: util::new_id("q"), agent: self.rec.id.clone(), agent_name: self.rec.name.clone(), question: util::clip(question, 1000), choices: Vec::new(), asked_at: util::now() };
+        let q = crate::workbench::Question { fields: Vec::new(), id: util::new_id("q"), agent: self.rec.id.clone(), agent_name: self.rec.name.clone(), question: util::clip(question, 1000), choices: Vec::new(), asked_at: util::now() };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.team.questions.lock().unwrap().insert(q.id.clone(), crate::workbench::PendingQuestion { question: q.clone(), answer: tx });
         self.team.emit(TeamEvent::Question { question: q.clone() });

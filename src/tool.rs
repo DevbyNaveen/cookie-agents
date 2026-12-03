@@ -196,6 +196,16 @@ pub trait Tool: Send + Sync {
     fn judged(&self, _args: &Value) -> Option<ToolSpec> {
         None
     }
+
+    /// The same call again is a new act with its own result: running the tests
+    /// after a fix, reading a file after an edit, restarting a server. Such a
+    /// call is never answered from an earlier one, and what stops a loop is the
+    /// same call giving the same result, not the call coming back. Only for
+    /// work that stays inside the agent's own folder or machine: a send, a
+    /// payment or a change to the person's things must stay `false`.
+    fn repeatable(&self, _args: &Value) -> bool {
+        false
+    }
 }
 
 /// The spec a call is judged by: its own (`Tool::judged`), else the tool's.
@@ -209,6 +219,7 @@ pub struct FnTool<F, Fut> {
     spec: ToolSpec,
     f: F,
     preview: Option<PreviewFn>,
+    repeatable: bool,
     _fut: PhantomData<fn() -> Fut>,
 }
 
@@ -231,6 +242,7 @@ where
         },
         f,
         preview: None,
+        repeatable: false,
         _fut: PhantomData,
     }
 }
@@ -243,6 +255,12 @@ impl<F, Fut> FnTool<F, Fut> {
 
     pub fn parallel_safe(mut self) -> Self {
         self.spec.parallel_safe = true;
+        self
+    }
+
+    /// The same call may be made again and runs again (`Tool::repeatable`).
+    pub fn repeatable(mut self) -> Self {
+        self.repeatable = true;
         self
     }
 
@@ -271,6 +289,10 @@ where
             Some(preview) => preview(args),
             None => format!("{} {}", self.spec.name, args),
         }
+    }
+
+    fn repeatable(&self, _args: &Value) -> bool {
+        self.repeatable
     }
 }
 

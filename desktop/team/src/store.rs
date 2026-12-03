@@ -57,6 +57,14 @@ pub struct Grants {
     /// when on, so packs signed before it still verify.
     #[serde(skip_serializing_if = "is_true")]
     pub contractors: bool,
+    /// Build software: the coding rules, and its work checked before it says it is done (`coder`).
+    /// Left out of the JSON when off, so packs signed before it still verify.
+    #[serde(skip_serializing_if = "is_false")]
+    pub code: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn is_true(b: &bool) -> bool {
@@ -65,14 +73,14 @@ fn is_true(b: &bool) -> bool {
 
 impl Default for Grants {
     fn default() -> Self {
-        Self { files: true, web: true, shell: false, memory: true, routines: true, team: true, peers: Vec::new(), mac: false, browser: false, worlds: true, apps: true, helpers: true, contractors: true }
+        Self { files: true, web: true, shell: false, memory: true, routines: true, team: true, peers: Vec::new(), mac: false, browser: false, worlds: true, apps: true, helpers: true, contractors: true, code: false }
     }
 }
 
 impl Grants {
     /// Nothing at all: what an imported agent starts with.
     pub fn none() -> Self {
-        Self { files: false, web: false, shell: false, memory: false, routines: false, team: false, peers: Vec::new(), mac: false, browser: false, worlds: false, apps: false, helpers: false, contractors: false }
+        Self { files: false, web: false, shell: false, memory: false, routines: false, team: false, peers: Vec::new(), mac: false, browser: false, worlds: false, apps: false, helpers: false, contractors: false, code: false }
     }
 }
 

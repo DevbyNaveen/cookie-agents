@@ -30,6 +30,12 @@ pub trait Approver: Send + Sync {
         answers
     }
 
+    /// What the person said along with their no, if anything: passed to the model, so it can do
+    /// the other thing instead.
+    async fn why_not(&self, _request: &ApprovalRequest) -> Option<String> {
+        None
+    }
+
     /// Whether a person answers (not a rule or a script). Only a person's
     /// approvals can earn trust (see `EarnedTrust`).
     fn is_person(&self) -> bool {

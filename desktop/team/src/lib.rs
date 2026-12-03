@@ -44,6 +44,7 @@ pub mod checker;
 pub mod cloud;
 pub mod cloudpc;
 pub mod code;
+pub mod coder;
 pub mod computer;
 pub mod control;
 pub mod hands;
@@ -51,6 +52,9 @@ pub mod hand;
 pub mod jobqueue;
 pub mod remote;
 pub mod evals;
+pub mod build;
+pub mod buildhost;
+pub mod eventlog;
 pub mod events;
 pub mod evolve;
 pub mod experience;
@@ -218,6 +222,9 @@ pub struct Team {
     pub(crate) routines: RwLock<Vec<Routine>>,
     pub(crate) runs: std::sync::Mutex<HashMap<String, runtime::Run>>,
     pub(crate) pending: std::sync::Mutex<HashMap<String, approvals::Pending>>,
+    /// Requests from before a restart, waiting for their jobs (`approvals`), and what was said with a no.
+    pub(crate) waiting: std::sync::Mutex<Vec<approvals::Waiting>>,
+    pub(crate) whys: std::sync::Mutex<HashMap<String, String>>,
     /// Each running helper's own stop, by `job#n` (the person can stop one and keep the rest).
     pub(crate) helper_stops: std::sync::Mutex<HashMap<String, cookie_harness::CancellationToken>>,
     /// Jobs about to be picked up again after Cookie closed, by agent (`runtime::recover_interrupted`).
@@ -232,7 +239,12 @@ pub struct Team {
     pub(crate) todo_lists: std::sync::Mutex<HashMap<String, Vec<workbench::Todo>>>,
     /// The team itself, for background work started from `&self`.
     pub(crate) me: std::sync::Mutex<std::sync::Weak<Team>>,
+    /// On a host for many people: whose team this is, and their plan's computer-hours (`buildhost`).
+    pub(crate) owner: std::sync::OnceLock<String>,
+    pub(crate) owner_hours: std::sync::atomic::AtomicU64,
     events: broadcast::Sender<TeamEvent>,
+    /// The same events, numbered and kept (`eventlog`).
+    pub(crate) log: eventlog::EventLog,
 }
 
 impl Team {
@@ -262,6 +274,8 @@ impl Team {
             .unwrap_or_default();
         let routines: Vec<Routine> = util::read_json(&paths.routines());
         let (events, _) = broadcast::channel(2048);
+        let waiting = std::sync::Mutex::new(Team::load_waiting(&paths.root));
+        let log = eventlog::EventLog::open(paths.root.join("events.jsonl"));
         Ok(Arc::new(Self {
             paths,
             keys,
@@ -271,6 +285,8 @@ impl Team {
             routines: RwLock::new(routines),
             runs: Default::default(),
             pending: Default::default(),
+            waiting,
+            whys: Default::default(),
             helper_stops: Default::default(),
             resumes: Default::default(),
             traces: Default::default(),
@@ -280,7 +296,10 @@ impl Team {
             questions: Default::default(),
             todo_lists: Default::default(),
             me: Default::default(),
+            owner: Default::default(),
+            owner_hours: Default::default(),
             events,
+            log,
         }))
     }
 
@@ -291,6 +310,8 @@ impl Team {
         self.install_crash_reports();
         // Enkeon's key, if this computer was paired (before anything reads memory).
         self.load_pairing();
+        // Apps people build here (`build`).
+        self.watch_apps();
         routines::spawn_scheduler(self.clone());
         // Goals that wake themselves, and promises that come due (`goals`).
         goals::spawn(self.clone());
@@ -371,6 +392,7 @@ impl Team {
     }
 
     pub(crate) fn emit(&self, event: TeamEvent) {
+        self.log.push(&event);
         let _ = self.events.send(event);
     }
 
@@ -512,7 +534,11 @@ impl Team {
             model,
             job,
             created_at: now,
-            grants: h.grants.unwrap_or_default(),
+            // The Builder starter builds software (`coder`); the rest of what it may do is the usual.
+            grants: match h.template.as_deref() {
+                Some(coder::TEMPLATE) => Grants { code: true, worlds: true, ..h.grants.unwrap_or_default() },
+                _ => h.grants.unwrap_or_default(),
+            },
             limits: Limits::default(),
             probation_until: (h.probation_days > 0).then(|| now + h.probation_days as u64 * 86_400),
             parent: None,
@@ -525,7 +551,7 @@ impl Team {
         if let Some(a) = h.inherit.as_deref() {
             self.inherit_into(a, &hired.id)?;
         }
-        if let Some(t) = h.template.as_deref() {
+        if let Some(t) = h.template.as_deref().filter(|t| *t != coder::TEMPLATE) {
             self.workspace_template(&hired.id, t).await?;
         }
         // The first hire's model can run Cookie too.

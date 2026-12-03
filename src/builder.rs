@@ -56,6 +56,8 @@ impl Agent {
             action_ledger: None,
             close_with_answer: false,
             finish_check: false,
+            early_summaries: false,
+            done_judge: None,
             trace: None,
         }
     }
@@ -300,6 +302,21 @@ impl Agent {
     /// the second answer stands.
     pub fn finish_check(mut self) -> Self {
         self.finish_check = true;
+        self
+    }
+
+    /// Write each summary of a long conversation a little before it is needed, beside the work, so
+    /// nothing waits for it. Costs nothing more when it is used; one that isn't is wasted.
+    pub fn early_summaries(mut self) -> Self {
+        self.early_summaries = true;
+        self
+    }
+
+    /// Before a top-level run that built something answers, have `judge` read
+    /// what was asked and what happened; what is not shown to work sends the
+    /// run back, at most `DoneJudge::rounds` times (`judge`).
+    pub fn done_judge(mut self, judge: crate::judge::DoneJudge) -> Self {
+        self.done_judge = Some(judge);
         self
     }
 }

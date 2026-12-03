@@ -848,6 +848,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "futures",
+ "hyper",
+ "hyper-util",
  "libc",
  "lopdf",
  "reqwest",

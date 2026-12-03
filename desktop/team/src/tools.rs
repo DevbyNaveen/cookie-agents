@@ -119,6 +119,7 @@ pub(crate) fn for_agent(team: &Arc<Team>, rec: &AgentRecord, trigger: &Trigger, 
     // Software it lacks, installed in its own vault after each name is checked (`ceiling`).
     if !outside_now(trigger) && g.worlds {
         out.push(crate::ceiling::install_tool(team, &rec.id));
+        out.push(crate::coder::secret_names_tool(team, &rec.id));
     }
     // Sites it built, put on the web: a private link, public only with the person's yes (`publish`).
     if !outside_now(trigger) {
@@ -269,6 +270,9 @@ fn write_file(root: PathBuf) -> impl Tool {
             async move {
                 let rel = args["path"].as_str().unwrap_or_default();
                 let content = args["content"].as_str().unwrap_or_default();
+                if let Some(m) = cookie_harness::redact::masked_in(content) {
+                    return Err(format!("`{m}` is how a secret was shown to you, not the secret: writing it would break the real one. Use edit_file on the other lines."));
+                }
                 if content.len() > 2_000_000 {
                     return Err("That file is over 2 MB; split it.".into());
                 }
@@ -282,6 +286,8 @@ fn write_file(root: PathBuf) -> impl Tool {
         },
     )
     .with_preview(|args| format!("Write {}:\n{}", args["path"].as_str().unwrap_or("?"), util::clip(args["content"].as_str().unwrap_or(""), 1500)))
+    // The same file written again after it changed is a new write.
+    .repeatable()
 }
 
 fn schedule_of(args: &Value) -> Result<Schedule, String> {

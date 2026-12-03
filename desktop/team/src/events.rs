@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::store::{JobStatus, Trigger};
 
 /// A request for the person's yes, as every surface shows it.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
 pub struct Approval {
     pub id: String,
     pub agent: String,
@@ -24,7 +24,7 @@ pub struct Approval {
     pub asked_at: u64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
 pub struct Checker {
     pub model: String,
     /// `ok`, `concern`, or `block`.

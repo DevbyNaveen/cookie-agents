@@ -9,6 +9,8 @@ pub mod anthropic;
 pub mod bedrock;
 #[cfg(feature = "bedrock")]
 pub mod eventstream;
+#[cfg(test)]
+mod cassette;
 pub mod failover;
 mod fence;
 pub mod fallback;

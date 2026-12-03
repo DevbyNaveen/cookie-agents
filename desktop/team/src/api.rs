@@ -285,6 +285,11 @@ pub async fn call(team: &Arc<Team>, cmd: &str, args: Value) -> Result<Value, Str
 
         /* approvals and attention */
         "approvals" => ok(team.pending_approvals()),
+        /* secrets for what an agent builds: names come back, values never */
+        "build_secrets" => ok(team.build_secrets(&arg::<String>(a, "agent")?)),
+        "set_build_secret" => ok(team.set_build_secret(&arg::<String>(a, "agent")?, &arg::<String>(a, "name")?, &arg::<String>(a, "value")?).await?),
+        "forget_build_secret" => ok(team.forget_build_secret(&arg::<String>(a, "agent")?, &arg::<String>(a, "name")?)?),
+        "decline" => ok(team.decline(&arg::<String>(a, "id")?, &arg::<String>(a, "why")?, opt::<String>(a, "by").as_deref().unwrap_or("window"))?),
         "answer" => ok(team.answer(&arg::<String>(a, "id")?, arg(a, "yes")?, opt::<String>(a, "by").as_deref().unwrap_or("window"))?),
         "notice_feedback" => ok(team.notice_feedback(&arg::<String>(a, "agent")?, arg(a, "dismissed")?)),
 

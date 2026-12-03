@@ -146,6 +146,27 @@ fn mask(secret: &str) -> String {
     format!("{head}…{tail}")
 }
 
+/// Text an agent is about to write that holds a secret as Cookie showed it (masked), not as it is:
+/// writing it would replace the real one. The masked piece found, if any.
+pub fn masked_in(text: &str) -> Option<String> {
+    if text.contains("[secret removed]") {
+        return Some("[secret removed]".into());
+    }
+    // `abcdef…wxyz`: six characters, the mark, four, and nothing joined on.
+    for (at, mark) in text.match_indices('…') {
+        let joined = |c: char| token_char(c);
+        let before: Vec<char> = text[..at].chars().rev().take_while(|c| joined(*c)).take(7).collect();
+        let after: Vec<char> = text[at + mark.len()..].chars().take_while(|c| joined(*c)).take(5).collect();
+        let odd = |list: &[char]| list.iter().any(char::is_ascii_digit) || list.iter().any(|c| matches!(c, '_' | '-'));
+        // Prose has words around an ellipsis; a masked secret has the shape of one.
+        if before.len() == 6 && after.len() == 4 && (odd(&before) || odd(&after)) {
+            let head: String = before.iter().rev().collect();
+            return Some(format!("{head}…{}", after.iter().collect::<String>()));
+        }
+    }
+    None
+}
+
 fn is_secret(token: &str, before: &str) -> bool {
     let n = token.chars().count();
     if n < 8 {
@@ -293,6 +314,15 @@ mod tests {
     fn long_secrets_keep_their_ends_short_ones_go_whole() {
         assert_eq!(secrets("ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"), "ghp_Ab…6789");
         assert_eq!(secrets("password=hunter2hunter2"), "password=[secret removed]");
+    }
+
+    #[test]
+    fn a_masked_secret_is_seen_before_it_is_written_back() {
+        assert_eq!(masked_in("KEY=ghp_Ab…6789").as_deref(), Some("ghp_Ab…6789"));
+        assert!(masked_in("password=[secret removed]").is_some());
+        for fine in ["Loading…", "wait… then go", "please…done", "a list: one, two…", "const x = 1"] {
+            assert_eq!(masked_in(fine), None, "{fine}");
+        }
     }
 
     #[test]

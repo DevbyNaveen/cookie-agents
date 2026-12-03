@@ -162,6 +162,22 @@ pub fn hour_cache_supported(model: &str) -> bool {
     (major, minor) >= (4, 5)
 }
 
+/// About how many tokens a model can hold, by its id. Unknown ones get a size every current model
+/// has; asking for less than it can hold only summarises a little sooner.
+pub fn window_of(model: &str) -> u64 {
+    let m = model.to_ascii_lowercase();
+    let has = |names: &[&str]| names.iter().any(|n| m.contains(n));
+    if has(&["gemini"]) {
+        1_000_000
+    } else if has(&["gpt-5", "gpt-6"]) {
+        400_000
+    } else if has(&["claude", "nova-pro", "o3", "o4"]) {
+        200_000
+    } else {
+        128_000
+    }
+}
+
 #[async_trait]
 pub trait Provider: Send + Sync {
     async fn complete(&self, request: ModelRequest<'_>) -> Result<ModelResponse>;

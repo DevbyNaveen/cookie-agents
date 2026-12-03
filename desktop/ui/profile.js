@@ -11,7 +11,7 @@ const TAB_PARTS = {
   skills: [["skills"], ["routines", "Routines"], ["workflows", "Workflows"]],
   memory: [["memory"], ["files", "Its files"]],
   evolution: [["evolution"], ["tests", "Tests and forks"]],
-  computer: [["computer"], ["worlds", "Worlds"]],
+  computer: [["computer"], ["secrets", "Secrets"], ["worlds", "Worlds"]],
 };
 
 $("who").onclick = () => openProfile();
@@ -211,6 +211,7 @@ const GRANT_INFO = [
   ["team", "Ask teammates", "Hand tasks to your other agents."],
   ["helpers", "Helpers", "Send up to 4 helpers at once to look things up side by side. They only read, and use its budget."],
   ["contractors", "Contractors", "Bring in a temporary specialist for one piece of a job (breadth, a side job, a second opinion, untrusted input). It only reads and drafts, uses its budget, and is gone after."],
+  ["code", "Build software", "Work by the coding rules in its own computer: run what it writes, open the app and use it. Its work is checked before it says it is done."],
   ["apps", "Connected apps", "Use the apps you connected in Enkeon (Gmail, Slack, …). Each call is billed per call by the connector; Record counts them."],
   ["mac", "Use this Mac", "When you ask, or the job needs your own apps: open apps, files and Settings; read any window, Chrome and Electron apps too; press, type and use menus, behind your windows. Each change asks you until it has earned your trust. Reminders, Notes, Calendar, Contacts, iMessage. macOS asks once."],
 ];
@@ -618,6 +619,20 @@ const PANELS = {
     return out;
   },
 
+  /** Keys and passwords for what it builds: saved here, named in its commands, never shown again. */
+  async secrets(a) {
+    const names = await call("build_secrets", { agent: a.id });
+    const box = el("div", "group");
+    box.append(el("p", "muted", "Keys and passwords for what it builds. It sees their names; a command that names one gets its value. Use keys made for testing: code it writes can use them."));
+    for (const name of names) {
+      const row = el("div", "row");
+      row.append(el("b", null, name), button("Forget", "quiet small", async () => { await call("forget_build_secret", { agent: a.id, name }); refreshProfile(); }));
+      box.append(row);
+    }
+    const n = input("", "STRIPE_KEY", { spellcheck: false }), v = input("", "Its value", { type: "password", spellcheck: false, autocomplete: "off" });
+    box.append(n, v, button("Save", "small", async () => { await call("set_build_secret", { agent: a.id, name: n.value.trim(), value: v.value }); v.value = ""; refreshProfile(); }));
+    return [box];
+  },
   async computer(a) {
     const [asleep, cage, browser, snaps, cloud] = await Promise.all([
       call("asleep", { id: a.id }), call("cage", { id: a.id }), call("browser", { id: a.id }), call("snapshots", { id: a.id }), call("cloud").catch(() => null),

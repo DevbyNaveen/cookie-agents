@@ -10,7 +10,7 @@ touch /var/lib/cookie/active
 apt-get update -qq && apt-get install -y -qq build-essential pkg-config curl >/dev/null 2>&1
 snap install aws-cli --classic >/dev/null 2>&1
 FV=v1.10.1
-cd /root && curl -fsSL -o fc.tgz https://github.com/firecracker-microvm/firecracker/releases/download/$FV/firecracker-$FV-x86_64.tgz && tar xzf fc.tgz && install -m755 release-$FV-x86_64/firecracker-$FV-x86_64 /usr/local/bin/firecracker
+cd /root && curl -fsSL -o fc.tgz https://github.com/firecracker-microvm/firecracker/releases/download/$FV/firecracker-$FV-x86_64.tgz && tar xzf fc.tgz && install -m755 release-$FV-x86_64/firecracker-$FV-x86_64 /usr/local/bin/firecracker && install -m755 release-$FV-x86_64/jailer-$FV-x86_64 /usr/local/bin/jailer
 K=$(curl -fsSL "http://spec.ccfc.min.s3.amazonaws.com/?prefix=firecracker-ci/v1.10/x86_64/vmlinux-&list-type=2" | grep -oP '(?<=<Key>)firecracker-ci/v1\.10/x86_64/vmlinux-[0-9]+\.[0-9]+\.[0-9]{1,3}(?=</Key>)' | sort -V | tail -1)
 curl -fsSL -o /var/lib/parallax/images/vmlinux "https://s3.amazonaws.com/spec.ccfc.min/$K"
 say "firecracker $(firecracker --version 2>&1 | head -1) kernel $(basename "$K") kvm $(test -c /dev/kvm && echo yes || echo NO)"

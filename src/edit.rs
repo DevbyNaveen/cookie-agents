@@ -51,14 +51,25 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<Applied, String> {
         }
         // A file saved with Windows line ends still matches text the model
         // copied with plain ones.
-        let (old, new) = if !text.contains(&e.old) && text.contains("\r\n") && !e.old.contains("\r\n") {
+        // Every line of such a file ends the same way, so new lines do too.
+        let windows = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
+        let (old, new) = if windows {
+            let fit = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+            (fit(&e.old), fit(&e.new))
+        } else if !text.contains(&e.old) && text.contains("\r\n") && !e.old.contains("\r\n") {
             (e.old.replace('\n', "\r\n"), e.new.replace('\n', "\r\n"))
         } else {
             (e.old.clone(), e.new.clone())
         };
-        let at: Vec<usize> = text.match_indices(&old).map(|(at, _)| at).collect();
+        let at = places(&text, &old);
         let line_of = |byte: usize| text[..byte].matches('\n').count() + 1;
         match at.len() {
+            0 if !e.all && loose(&text, &e.old).is_some() => {
+                let range = loose(&text, &e.old).expect("just found");
+                lines.push((line_of(range.start), 1));
+                text.replace_range(range, new.trim_end_matches(['\n', '\r']));
+            }
+            0 if e.new.trim().len() >= 12 && text.contains(&new) => return Err(format!("{which}the old text isn't in the file, and the new text already is: this edit looks done. Read the file to be sure.")),
             0 => return Err(format!("{which}that text isn't in the file{}. Read the file again and copy the text exactly.", near(&text, &e.old))),
             n if n > 1 && !e.all => {
                 let at_lines: Vec<String> = at.iter().take(8).map(|b| line_of(*b).to_string()).collect();
@@ -74,6 +85,43 @@ pub fn apply(text: &str, edits: &[Edit]) -> Result<Applied, String> {
         }
     }
     Ok(Applied { text, lines })
+}
+
+/// Where `old` is found, places that overlap too ("aa" is in "aaa" twice: which was meant isn't known).
+fn places(text: &str, old: &str) -> Vec<usize> {
+    text.char_indices().map(|(i, _)| i).filter(|&i| text[i..].starts_with(old)).collect()
+}
+
+/// The one place whose lines are the same but for spaces at their ends and the kind of quotes or
+/// dashes: what a model gets wrong when it copies text. Nothing when there are none, or two.
+fn loose(text: &str, old: &str) -> Option<std::ops::Range<usize>> {
+    let plain = |l: &str| -> String {
+        l.trim_end()
+            .chars()
+            .map(|c| match c {
+                '\u{2018}' | '\u{2019}' => '\'',
+                '\u{201c}' | '\u{201d}' => '"',
+                '\u{2013}' | '\u{2014}' => '-',
+                '\u{a0}' => ' ',
+                c => c,
+            })
+            .collect()
+    };
+    let want: Vec<String> = old.trim_end_matches(['\n', '\r']).split('\n').map(plain).collect();
+    if want.iter().map(|l| l.trim().len()).sum::<usize>() < 8 {
+        return None;
+    }
+    let mut lines: Vec<(usize, usize, String)> = Vec::new();
+    let mut at = 0;
+    for l in text.split('\n') {
+        lines.push((at, at + l.trim_end_matches('\r').len(), plain(l)));
+        at += l.len() + 1;
+    }
+    let mut found = lines.windows(want.len()).filter(|w| w.iter().zip(&want).all(|(l, w)| l.2 == *w)).map(|w| w[0].0..w[w.len() - 1].1);
+    match (found.next(), found.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
 }
 
 /// When old text is missing, the line in the file most like its first line,
@@ -179,6 +227,9 @@ pub fn tool_for(root: PathBuf) -> impl Tool {
             async move {
                 let rel = args["path"].as_str().unwrap_or_default().to_string();
                 let edits = edits_of(&args)?;
+                if let Some(m) = crate::redact::masked_in(&edits.iter().map(|e| e.new.as_str()).collect::<Vec<_>>().join("\n")) {
+                    return Err(format!("`{m}` is how a secret was shown to you, not the secret: writing it would break the real one. Edit only the lines around it."));
+                }
                 tokio::task::spawn_blocking(move || edit_file(&root, &rel, &edits)).await.map_err(|e| e.to_string())?
             }
         },
@@ -192,6 +243,8 @@ pub fn tool_for(root: PathBuf) -> impl Tool {
         }
         out
     })
+    // Put back and made again, the same edit is a new edit.
+    .repeatable()
 }
 
 #[cfg(test)]
@@ -228,6 +281,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("f.txt")).unwrap(), "one two three", "nothing landed");
         edit_file(dir.path(), "f.txt", &[e("one", "1"), e("1 two", "1 2")]).unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("f.txt")).unwrap(), "1 2 three", "each edit sees the one before");
+    }
+
+    #[test]
+    fn a_copy_wrong_only_in_its_spaces_or_quotes_still_lands_when_there_is_one_such_place() {
+        assert_eq!(apply("let a = \u{201c}hello\u{201d};  \nnext\n", &[e("let a = \"hello\";", "let a = 1;")]).unwrap().text, "let a = 1;\nnext\n");
+        assert!(apply("call(one);  \ncall(one); \n", &[e("call(one);\n\n", "x")]).is_err(), "two such places");
+        assert!(apply("const total = 12;\n", &[e("const total = 11;", "const total = 12;")]).unwrap_err().contains("already"));
+    }
+
+    #[test]
+    fn overlapping_places_are_not_one_place_and_new_lines_match_the_file() {
+        assert!(apply("aaa", &[e("aa", "b")]).unwrap_err().contains("2 times"));
+        assert_eq!(apply("a\r\nb\r\n", &[e("a", "x\ny")]).unwrap().text, "x\r\ny\r\nb\r\n");
+        assert_eq!(apply("a\r\nb\nc\n", &[e("b", "B")]).unwrap().text, "a\r\nB\nc\n", "mixed ends stay as they are");
     }
 
     #[test]

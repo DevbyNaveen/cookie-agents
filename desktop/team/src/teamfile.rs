@@ -107,10 +107,10 @@ pub enum Trust {
     Unsigned,
 }
 
-const GRANT_NAMES: [&str; 11] = ["files", "web", "shell", "memory", "routines", "team", "mac", "browser", "worlds", "apps", "helpers"];
+const GRANT_NAMES: [&str; 12] = ["files", "web", "shell", "memory", "routines", "team", "mac", "browser", "worlds", "apps", "helpers", "code"];
 
 fn grant_names(g: &Grants) -> Vec<String> {
-    let on = [g.files, g.web, g.shell, g.memory, g.routines, g.team, g.mac, g.browser, g.worlds, g.apps, g.helpers];
+    let on = [g.files, g.web, g.shell, g.memory, g.routines, g.team, g.mac, g.browser, g.worlds, g.apps, g.helpers, g.code];
     GRANT_NAMES.iter().zip(on).filter(|(_, on)| *on).map(|(n, _)| n.to_string()).collect()
 }
 

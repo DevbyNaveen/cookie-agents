@@ -27,14 +27,25 @@ const Api = (() => {
   }
 
   function listen(fn) {
-    if (tauri) return tauri.event.listen("team", (e) => fn(e.payload));
-    let es;
+    if (tauri) return tauri.event.listen("team", (e) => (e.payload?.kind === "reset" ? location.reload() : fn(e.payload)));
+    // The number of the last event seen: after a lost connection, what came since is sent first.
+    let es, last = "", heard = Date.now();
     const open = () => {
-      es = new EventSource(`/events?token=${encodeURIComponent(token ?? "")}`);
-      es.onmessage = (m) => { try { fn(JSON.parse(m.data)); } catch {} };
+      heard = Date.now();
+      es = new EventSource(`/events?token=${encodeURIComponent(token ?? "")}${last ? `&after_seq=${last}` : ""}`);
+      es.onmessage = (m) => { heard = Date.now(); last = m.lastEventId || last; try { fn(JSON.parse(m.data)); } catch {} };
+      es.addEventListener("here", (m) => { heard = Date.now(); last = m.lastEventId || last; });
+      es.addEventListener("beat", () => { heard = Date.now(); });
+      // Too long ago to replay: start from what is true now.
+      es.addEventListener("reset", () => location.reload());
       es.onerror = () => { es.close(); setTimeout(open, 3000); };
     };
     open();
+    // A phone that slept, a network that changed: the line can die without a word.
+    const again = () => { es.close(); open(); };
+    setInterval(() => { if (Date.now() - heard > 45000) again(); }, 5000);
+    addEventListener("online", again);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - heard > 25000) again(); });
   }
 
   async function reveal(path) {

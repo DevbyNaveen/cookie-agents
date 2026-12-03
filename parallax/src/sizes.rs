@@ -76,6 +76,12 @@ fn seatbelt_profile(network: bool) -> String {
     p
 }
 
+/// The few files under /etc a program needs: certificates, names, fonts, users. Nothing secret.
+const WORLD_ETC: &[&str] = &[
+    "/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group",
+    "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/alternatives", "/etc/fonts", "/etc/localtime", "/etc/mime.types",
+];
+
 /// The command line that runs `sh -c command` caged in `world`.
 pub fn world_command(world: &Path, command: &str, network: bool) -> Result<(String, Vec<String>), String> {
     let world = std::fs::canonicalize(world).map_err(|e| e.to_string())?;
@@ -92,7 +98,14 @@ pub fn world_command(world: &Path, command: &str, network: bool) -> Result<(Stri
     } else {
         let bwrap = ["/usr/bin/bwrap", "/bin/bwrap"].iter().find(|p| Path::new(p).exists()).ok_or("A world needs bubblewrap (bwrap) on Linux.")?;
         let w = world.display().to_string();
-        let mut argv: Vec<String> = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", &w, &w, "--chdir", &w, "--die-with-parent", "--new-session"].iter().map(|s| s.to_string()).collect();
+        // Only what programs need to run, never the host's own files: no home folders, no /root, no
+        // /var (other worlds, the host's token, other people's computers), no /etc but these.
+        let mut argv: Vec<String> = Vec::new();
+        for p in ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt/homebrew"].iter().chain(WORLD_ETC) {
+            argv.extend(["--ro-bind-try".to_string(), p.to_string(), p.to_string()]);
+        }
+        argv.extend(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", &w, &w, "--chdir", &w].iter().map(|s| s.to_string()));
+        argv.extend(["--unshare-pid", "--unshare-ipc", "--unshare-uts", "--cap-drop", "ALL", "--die-with-parent", "--new-session"].iter().map(|s| s.to_string()));
         if !network {
             argv.push("--unshare-net".into());
         }
@@ -136,11 +149,44 @@ pub struct VaultNet {
     pub guest_ip: String,
 }
 
+/// Where and as whom a jailed vault runs.
+#[derive(Debug, Clone)]
+pub struct Jail {
+    pub base: PathBuf,
+    /// Short: a Unix socket's path may hold only about 100 characters.
+    pub id: String,
+    pub uid: u32,
+}
+
+/// Firecracker's jailer, when this host has it and may use it (root).
+pub fn jailer() -> Option<PathBuf> {
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        return None;
+    }
+    ["/usr/local/bin/jailer", "/usr/bin/jailer"].iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+/// Put a file in a jail under `name`, owned by its user when it may write it. A second name for the
+/// same file, never a copy: what the machine writes is written to the disk we keep.
+#[cfg(unix)]
+fn into_jail(root: &Path, file: &Path, name: &str, owner: Option<u32>) -> Result<(), String> {
+    let to = root.join(name);
+    let _ = std::fs::remove_file(&to);
+    std::fs::hard_link(file, &to).map_err(|e| format!("The vault's jail ({name}): {e}"))?;
+    if let Some(u) = owner {
+        std::os::unix::fs::chown(&to, Some(u), Some(u)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// One microVM, driven through Firecracker's API socket.
 pub struct Vault {
     pub id: String,
     pub api: PathBuf,
     pub vsock: PathBuf,
+    /// Its jail's folder, when it runs in one.
+    jail: Option<(PathBuf, u32)>,
     child: Option<tokio::process::Child>,
 }
 
@@ -178,8 +224,11 @@ async fn api(sock: &Path, method: &str, path: &str, body: &Value) -> Result<Stri
 #[cfg(unix)]
 impl Vault {
     /// Boot a vault from an image, or restore it from a snapshot (memory + state) when given one.
-    pub async fn start(id: &str, runtime_dir: &Path, image: &VaultImage, snapshot: Option<(&Path, &Path)>, net: Option<&VaultNet>) -> Result<Vault, String> {
+    pub async fn start(id: &str, runtime_dir: &Path, image: &VaultImage, snapshot: Option<(&Path, &Path)>, net: Option<&VaultNet>, jail: Option<&Jail>) -> Result<Vault, String> {
         let bin = vault_available()?;
+        if let Some(j) = jail {
+            return Self::start_jailed(id, &bin, j, image, snapshot, net).await;
+        }
         let dir = runtime_dir.join(id);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let api_sock = dir.join("api.sock");
@@ -192,7 +241,53 @@ impl Vault {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let v = Vault { id: id.into(), api: api_sock.clone(), vsock: vsock.clone(), child: Some(child) };
+        let v = Vault { id: id.into(), api: api_sock, vsock, jail: None, child: Some(child) };
+        v.boot(image, snapshot, net).await?;
+        Ok(v)
+    }
+
+    /// The same, inside Firecracker's jailer: its own user, its own small folder as the whole file
+    /// system, and none of the host's. A way out of the machine ends in an empty room.
+    async fn start_jailed(id: &str, bin: &Path, j: &Jail, image: &VaultImage, snapshot: Option<(&Path, &Path)>, net: Option<&VaultNet>) -> Result<Vault, String> {
+        let jailer = jailer().ok_or("No jailer.")?;
+        let top = j.base.join("firecracker").join(&j.id);
+        let _ = std::fs::remove_dir_all(&top);
+        let root = top.join("root");
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        std::os::unix::fs::chown(&root, Some(j.uid), Some(j.uid)).map_err(|e| e.to_string())?;
+        into_jail(&root, &image.kernel, "vmlinux", None)?;
+        into_jail(&root, &image.rootfs, "disk", Some(j.uid))?;
+        if let Some((state, mem)) = snapshot {
+            into_jail(&root, state, "state", Some(j.uid))?;
+            into_jail(&root, mem, "mem", Some(j.uid))?;
+        }
+        let uid = j.uid.to_string();
+        let child = tokio::process::Command::new(jailer)
+            .args(["--id", &j.id, "--exec-file"])
+            .arg(bin)
+            .args(["--uid", &uid, "--gid", &uid, "--chroot-base-dir"])
+            .arg(&j.base)
+            .args(["--cgroup-version", "2", "--resource-limit", "no-file=4096", "--", "--api-sock", "/api.sock"])
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let v = Vault { id: id.into(), api: root.join("api.sock"), vsock: root.join("v.sock"), jail: Some((root, j.uid)), child: Some(child) };
+        for _ in 0..150 {
+            if v.api.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let inside = VaultImage { kernel: "/vmlinux".into(), rootfs: "/disk".into(), vcpus: image.vcpus, mem_mib: image.mem_mib };
+        v.boot(&inside, snapshot.map(|_| (Path::new("/state"), Path::new("/mem"))), net).await?;
+        Ok(v)
+    }
+
+    /// Tell a Firecracker that is up what to run. Paths are as it sees them.
+    async fn boot(&self, image: &VaultImage, snapshot: Option<(&Path, &Path)>, net: Option<&VaultNet>) -> Result<(), String> {
+        let api_sock = self.api.clone();
+        let vsock = if self.jail.is_some() { PathBuf::from("/v.sock") } else { self.vsock.clone() };
         match snapshot {
             Some((state, mem)) => {
                 api(&api_sock, "PUT", "/snapshot/load", &json!({"snapshot_path": state, "mem_backend": {"backend_type": "File", "backend_path": mem}, "resume_vm": true})).await?;
@@ -213,14 +308,56 @@ impl Vault {
                 api(&api_sock, "PUT", "/actions", &json!({"action_type": "InstanceStart"})).await?;
             }
         }
-        Ok(v)
+        Ok(())
     }
 
     /// Pause and write memory and state to disk: an idle vault costs only disk.
     pub async fn snapshot(&self, state: &Path, mem: &Path) -> Result<(), String> {
         api(&self.api, "PATCH", "/vm", &json!({"state": "Paused"})).await?;
-        api(&self.api, "PUT", "/snapshot/create", &json!({"snapshot_type": "Full", "snapshot_path": state, "mem_file_path": mem})).await?;
+        let Some((root, _)) = &self.jail else {
+            api(&self.api, "PUT", "/snapshot/create", &json!({"snapshot_type": "Full", "snapshot_path": state, "mem_file_path": mem})).await?;
+            return Ok(());
+        };
+        // Written where it can write, then taken out.
+        api(&self.api, "PUT", "/snapshot/create", &json!({"snapshot_type": "Full", "snapshot_path": "/state.out", "mem_file_path": "/mem.out"})).await?;
+        for (from, to) in [("state.out", state), ("mem.out", mem)] {
+            let from = root.join(from);
+            // A plain file, not a link put there by what it ran.
+            if !std::fs::symlink_metadata(&from).map_err(|e| e.to_string())?.is_file() {
+                return Err("The vault's snapshot isn't a file.".into());
+            }
+            std::fs::rename(&from, to).map_err(|e| e.to_string())?;
+        }
         Ok(())
+    }
+
+    /// A connection to a port inside: the guest agent joins it to `127.0.0.1:port` there.
+    pub async fn tunnel(&self, port: u16) -> Result<tokio::net::UnixStream, String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Byte by byte: what follows the line belongs to the app.
+        async fn line(s: &mut tokio::net::UnixStream) -> Result<String, String> {
+            let mut out = Vec::new();
+            while out.len() < 200 {
+                match s.read_u8().await.map_err(|e| e.to_string())? {
+                    b'\n' => break,
+                    b => out.push(b),
+                }
+            }
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        }
+        let work = async {
+            let mut s = tokio::net::UnixStream::connect(&self.vsock).await.map_err(|e| format!("The vault's vsock: {e}"))?;
+            s.write_all(b"CONNECT 52\n").await.map_err(|e| e.to_string())?;
+            if !line(&mut s).await?.starts_with("OK") {
+                return Err("The guest agent isn't listening.".to_string());
+            }
+            s.write_all(format!("{}\n", json!({"tunnel": port})).as_bytes()).await.map_err(|e| e.to_string())?;
+            match line(&mut s).await?.as_str() {
+                "OPEN" => Ok(s),
+                _ => Err(format!("Nothing answers on port {port}.")),
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(8), work).await.map_err(|_| "The vault didn't answer in time.".to_string())?
     }
 
     /// Run a command inside through the guest agent (vsock port 52): Firecracker's
@@ -237,7 +374,8 @@ impl Vault {
         }
         let mut s = r.into_inner();
         s.write_all(format!("{}\n", json!({"command": command, "timeout": timeout_secs})).as_bytes()).await.map_err(|e| e.to_string())?;
-        let mut r = BufReader::new(s);
+        use tokio::io::AsyncReadExt;
+        let mut r = BufReader::new(s.take(GUEST_ANSWER));
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(timeout_secs + 5), r.read_line(&mut line)).await.map_err(|_| "The vault didn't answer in time.")?.map_err(|e| e.to_string())?;
         let v: Value = serde_json::from_str(line.trim()).map_err(|e| format!("The guest agent's answer: {e}"))?;
@@ -250,7 +388,91 @@ impl Vault {
             let _ = tokio::time::timeout(Duration::from_secs(3), c.wait()).await;
             let _ = c.kill().await;
         }
+        if let Some(top) = self.jail.as_ref().and_then(|(root, _)| root.parent()) {
+            let _ = std::fs::remove_dir_all(top);
+        }
     }
+}
+
+/// The most of one command's output kept, and the longest answer read from a vault.
+pub(crate) const GUEST_OUTPUT: usize = 8 * 1024 * 1024;
+const GUEST_ANSWER: u64 = 64 * 1024 * 1024;
+
+/// Read a stream to its end, keeping its first and last halves of `GUEST_OUTPUT`.
+#[cfg(target_os = "linux")]
+fn kept_of(mut stream: impl std::io::Read) -> Vec<u8> {
+    let half = GUEST_OUTPUT / 2;
+    let (mut head, mut tail, mut left_out) = (Vec::new(), std::collections::VecDeque::new(), 0usize);
+    let mut chunk = [0u8; 16 * 1024];
+    while let Ok(n) = stream.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        let room = half.saturating_sub(head.len()).min(n);
+        head.extend_from_slice(&chunk[..room]);
+        tail.extend(&chunk[room..n]);
+        let over = tail.len().saturating_sub(half);
+        tail.drain(..over);
+        left_out += over;
+    }
+    if left_out > 0 {
+        head.extend_from_slice(format!("\n[{left_out} bytes left out]\n").as_bytes());
+    }
+    head.extend(tail);
+    head
+}
+
+/// Tunnels open at once, at most.
+#[cfg(target_os = "linux")]
+const TUNNELS: usize = 256;
+
+/// Join a connection from the host to a port on this machine, both ways, until either ends.
+#[cfg(target_os = "linux")]
+fn guest_tunnel(mut host: std::fs::File, port: u16) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static OPEN: AtomicUsize = AtomicUsize::new(0);
+    if OPEN.fetch_add(1, Ordering::SeqCst) >= TUNNELS {
+        OPEN.fetch_sub(1, Ordering::SeqCst);
+        let _ = host.write_all(b"FULL\n");
+        return;
+    }
+    let near: [std::net::SocketAddr; 2] = [([127, 0, 0, 1], port).into(), (std::net::Ipv6Addr::LOCALHOST, port).into()];
+    let app = near.iter().find_map(|a| std::net::TcpStream::connect_timeout(a, Duration::from_secs(3)).ok());
+    if let Some(mut app) = app {
+        if host.write_all(b"OPEN\n").is_ok() {
+            if let (Ok(mut from_host), Ok(mut to_app)) = (host.try_clone(), app.try_clone()) {
+                let up = std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut from_host, &mut to_app);
+                    let _ = to_app.shutdown(std::net::Shutdown::Write);
+                });
+                let _ = std::io::copy(&mut app, &mut host);
+                // The app is done: the host's side ends too, whatever the browser still holds open.
+                unsafe { libc::shutdown(host.as_raw_fd(), libc::SHUT_RDWR) };
+                let _ = up.join();
+            }
+        }
+    } else {
+        let _ = host.write_all(b"CLOSED\n");
+    }
+    OPEN.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// Run one command in the vault, its time and its output held to limits.
+#[cfg(target_os = "linux")]
+fn guest_run(secs: &str, command: &str) -> std::io::Result<(i32, String)> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("/usr/bin/timeout")
+        .args(["--kill-after=2", secs, "/bin/sh", "-c", command])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let err = child.stderr.take().map(|s| std::thread::spawn(move || kept_of(s)));
+    let mut all = child.stdout.take().map(kept_of).unwrap_or_default();
+    all.extend(err.and_then(|t| t.join().ok()).unwrap_or_default());
+    Ok((child.wait()?.code().unwrap_or(-1), String::from_utf8_lossy(&all).into_owned()))
 }
 
 /// The guest agent that runs inside a vault: listens on vsock port 52 and runs
@@ -277,21 +499,28 @@ pub fn guest_agent() -> Result<(), String> {
                 continue;
             }
             let stream = std::fs::File::from_raw_fd(c);
-            let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_err() {
-                continue;
-            }
-            let req: Value = serde_json::from_str(line.trim()).unwrap_or_default();
-            // A time limit the command can't outlast (coreutils' timeout, then a kill).
-            let secs = req["timeout"].as_u64().unwrap_or(60).clamp(1, 600).to_string();
-            let out = std::process::Command::new("/usr/bin/timeout").args(["--kill-after=2", &secs, "/bin/sh", "-c"]).arg(req["command"].as_str().unwrap_or("true")).output();
-            let answer = match out {
-                Ok(o) => json!({"code": o.status.code().unwrap_or(-1), "output": format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))}),
-                Err(e) => json!({"code": -1, "output": e.to_string()}),
-            };
-            let mut w = stream;
-            let _ = writeln!(w, "{answer}");
+            // Each command in a thread of its own: a slow one never holds up the next.
+            std::thread::spawn(move || {
+                let Ok(copy) = stream.try_clone() else { return };
+                let mut reader = BufReader::new(copy);
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    return;
+                }
+                let req: Value = serde_json::from_str(line.trim()).unwrap_or_default();
+                if let Some(port) = req["tunnel"].as_u64() {
+                    guest_tunnel(stream, port as u16);
+                    return;
+                }
+                // A time limit the command can't outlast (coreutils' timeout, then a kill).
+                let secs = req["timeout"].as_u64().unwrap_or(60).clamp(1, 600).to_string();
+                let answer = match guest_run(&secs, req["command"].as_str().unwrap_or("true")) {
+                    Ok((code, output)) => json!({"code": code, "output": output}),
+                    Err(e) => json!({"code": -1, "output": e.to_string()}),
+                };
+                let mut w = stream;
+                let _ = writeln!(w, "{answer}");
+            });
         }
     }
 }

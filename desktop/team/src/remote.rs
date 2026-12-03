@@ -115,8 +115,13 @@ pub async fn call(remote: &Remote, token: &str, cmd: &str, args: Value) -> Resul
 /// Reconnects by itself; `on_state` hears `connected` / `reconnecting`.
 pub async fn follow(remote: Remote, token: String, stop: tokio_util::sync::CancellationToken, mut on: impl FnMut(Value) + Send, mut on_state: impl FnMut(&str) + Send) {
     let mut backoff = 1u64;
+    // The last event's number: after a lost connection, what came since is sent first.
+    let mut last = String::new();
     while !stop.is_cancelled() {
-        let url = format!("{}/events?token={}", remote.url, urlencode(&token));
+        let mut url = format!("{}/events?token={}", remote.url, urlencode(&token));
+        if !last.is_empty() {
+            url.push_str(&format!("&after_seq={last}"));
+        }
         let resp = tokio::select! {
             r = client().get(url).send() => r,
             _ = stop.cancelled() => return,
@@ -136,9 +141,16 @@ pub async fn follow(remote: Remote, token: String, stop: tokio_util::sync::Cance
                     buf.push_str(&String::from_utf8_lossy(&bytes));
                     while let Some(end) = buf.find("\n\n") {
                         let frame: String = buf.drain(..end + 2).collect();
+                        // Too long ago to replay: the screen loads afresh.
+                        if frame.lines().any(|l| l.trim_end() == "event: reset") {
+                            on(serde_json::json!({"kind": "reset"}));
+                        }
                         for line in frame.lines() {
+                            if let Some(id) = line.strip_prefix("id:") {
+                                last = id.trim().to_string();
+                            }
                             if let Some(data) = line.strip_prefix("data:") {
-                                if let Ok(v) = serde_json::from_str::<Value>(data.trim()) {
+                                if let Some(v) = serde_json::from_str::<Value>(data.trim()).ok().filter(Value::is_object) {
                                     on(v);
                                 }
                             }

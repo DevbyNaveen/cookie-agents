@@ -34,6 +34,16 @@ async fn main() {
         return;
     }
     let dir = arg(&args, "--dir").map(PathBuf::from).unwrap_or_else(default_dir);
+    // Enkeon Build for many people: each opens a team of their own, so none is opened here.
+    if args.get(1).map(String::as_str) == Some("build-host") {
+        let bind = arg(&args, "--bind").unwrap_or_else(|| "127.0.0.1".into());
+        let port = arg(&args, "--port").and_then(|p| p.parse().ok()).unwrap_or(4620);
+        if let Err(e) = cookie_team::buildhost::serve(dir, &bind, port).await {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let team = match cookie_team::Team::open(&dir) {
         Ok(t) => t,
         Err(e) => {

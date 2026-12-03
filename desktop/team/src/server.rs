@@ -152,6 +152,8 @@ pub fn router(team: Arc<Team>) -> Router {
         .route("/hooks/routine/{id}", post(routine_hook))
         // The team over MCP, for Claude Desktop, Cursor and other AI tools (`mcp_server`).
         .route("/mcp", post(mcp))
+        // Enkeon Build's screen (`build`): the owner's token, in a header.
+        .merge(Router::new().nest("/build", crate::build::router(state.team.clone())).layer(axum::middleware::from_fn_with_state(state.clone(), build_door)))
         // Requests on the apps address get published sites and nothing else (`publish`).
         .layer(axum::middleware::from_fn_with_state(state.clone(), apps_host))
         .with_state(state)
@@ -199,6 +201,38 @@ fn authorised(team: &Team, presented: Option<&str>) -> bool {
     }
 }
 
+/// Opened with a phone link and the PIN, not with the owner's token: no part of Enkeon Build is in it.
+fn by_link(team: &Team, presented: Option<&str>) -> bool {
+    !matches!((team.keys.get("runner-token"), presented), (Some(t), Some(p)) if same(&t, p))
+}
+
+/// Whether anything in here is about an app being built, or is one's request waiting for an answer.
+fn touches_build(team: &Team, v: &Value) -> bool {
+    match v {
+        Value::String(s) => {
+            crate::build::id_ok(s)
+                || s.to_lowercase().contains("@builder")
+                || team.pending_approvals().iter().any(|p| p.id == *s && crate::build::id_ok(&p.agent))
+                || team.questions().iter().any(|q| q.id == *s && crate::build::id_ok(&q.agent))
+        }
+        Value::Array(l) => l.iter().any(|v| touches_build(team, v)),
+        Value::Object(m) => m.values().any(|v| touches_build(team, v)),
+        _ => false,
+    }
+}
+
+/// An answer without what is about apps being built.
+fn without_build(v: Value) -> Value {
+    fn theirs(v: &Value) -> bool {
+        ["id", "agent", "from"].iter().any(|k| v[*k].as_str().is_some_and(crate::build::id_ok)) || v.as_str().is_some_and(crate::build::id_ok)
+    }
+    match v {
+        Value::Array(l) => Value::Array(l.into_iter().filter(|v| !theirs(v)).map(without_build).collect()),
+        Value::Object(m) => Value::Object(m.into_iter().filter(|(k, v)| !crate::build::id_ok(k) && !(v.is_object() && theirs(v))).map(|(k, v)| (k, without_build(v))).collect()),
+        other => other,
+    }
+}
+
 /* ---------- the Mac as a hand ---------- */
 
 /// `GET /f/<token>[?dl=1]`: a file by its signed link. Needs no other sign-in: the link is the
@@ -229,18 +263,23 @@ async fn file_link(State(st): State<AppState>, Path(token): Path<String>, Query(
     r.body(body).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// The Build screen's door: the team's own token, never a phone link's session.
+async fn build_door(State(st): State<AppState>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let ok = matches!((st.team.keys.get("runner-token"), bearer(req.headers())), (Some(t), Some(p)) if same(&t, p));
+    if ok { next.run(req).await } else { StatusCode::UNAUTHORIZED.into_response() }
+}
+
 /// On the apps address, only published sites are served: never the team's own pages or API.
 async fn apps_host(State(st): State<AppState>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("").to_ascii_lowercase();
     let apps = st.team.settings().await.server.apps_url.unwrap_or_default();
-    let apps_host = apps.split("://").nth(1).unwrap_or("").trim_end_matches('/').to_ascii_lowercase();
-    if apps_host.is_empty() || host != apps_host {
-        return next.run(req).await;
-    }
-    let path = req.uri().path().to_string();
-    if path == "/healthz" {
-        return "ok".into_response();
-    }
+    let asked = req.uri().path().to_string();
+    let path = match Team::site_path(&apps, &host, &asked) {
+        None => return next.run(req).await,
+        Some(Err(())) => return (StatusCode::NOT_FOUND, "There is no site here.").into_response(),
+        Some(Ok(_)) if asked == "/healthz" => return "ok".into_response(),
+        Some(Ok(p)) => p,
+    };
     match st.team.site_file(&path) {
         Ok((file, media, private)) => match tokio::fs::read(&file).await {
             Ok(bytes) => {
@@ -252,7 +291,7 @@ async fn apps_host(State(st): State<AppState>, req: axum::extract::Request, next
             }
             Err(_) => StatusCode::NOT_FOUND.into_response(),
         },
-        Err(301) => axum::response::Redirect::permanent(&format!("{path}/")).into_response(),
+        Err(301) => axum::response::Redirect::permanent(&format!("{asked}/")).into_response(),
         Err(_) => (StatusCode::NOT_FOUND, "There is no site here.").into_response(),
     }
 }
@@ -366,6 +405,9 @@ async fn mcp(State(st): State<AppState>, headers: HeaderMap, Json(msg): Json<Val
     if !authorised(&st.team, bearer(&headers)) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32001, "message": "Cookie's token is missing or wrong."}}))).into_response();
     }
+    if by_link(&st.team, bearer(&headers)) {
+        return (StatusCode::FORBIDDEN, Json(json!({"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32001, "message": "That isn't open from a phone link."}}))).into_response();
+    }
     let client = headers.get("x-cookie-client").and_then(|v| v.to_str().ok()).unwrap_or("").chars().take(60).collect::<String>();
     match crate::mcp_server::handle(&st.team, &msg, &client).await {
         Some(answer) => Json(answer).into_response(),
@@ -389,20 +431,54 @@ async fn api(State(st): State<AppState>, Path(cmd): Path<String>, headers: Heade
     if cmd == "reveal" {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "Folders open only on the runner's own computer."}))).into_response();
     }
+    // A phone link never reaches Enkeon Build: not its apps, their secrets, what they wait for, nor the
+    // token that would open it.
+    let link = by_link(&st.team, bearer(&headers));
+    if link && (matches!(cmd.as_str(), "runner_token" | "build_secrets" | "set_build_secret" | "forget_build_secret") || touches_build(&st.team, &args)) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "That isn't open from a phone link."}))).into_response();
+    }
     match crate::api::call(&st.team, &cmd, args).await {
-        Ok(v) => Json(json!({"ok": v})).into_response(),
+        Ok(v) => Json(json!({"ok": if link { without_build(v) } else { v }})).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
     }
 }
 
-async fn events(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Response {
-    if !authorised(&st.team, q.get("token").map(String::as_str)) {
+/// Live events, each with its number as the event's id. `?after_seq=` (or the browser's own
+/// `Last-Event-ID` when it reconnects) replays what came after that number first. A screen too slow
+/// to keep up is closed, and comes back for what it missed.
+async fn events(State(st): State<AppState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let bearer = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer "));
+    if !authorised(&st.team, bearer.or(q.get("token").map(String::as_str))) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let stream = tokio_stream::wrappers::BroadcastStream::new(st.team.subscribe())
+    let link = by_link(&st.team, bearer.or(q.get("token").map(String::as_str)));
+    let shown = move |e: &crate::eventlog::Numbered| {
+        let v = &e.event;
+        !link || ![&v["agent"], &v["from"], &v["approval"]["agent"], &v["question"]["agent"]].iter().any(|a| a.as_str().is_some_and(crate::build::id_ok))
+    };
+    let last = st.team.log.last();
+    let asked = headers.get("last-event-id").and_then(|h| h.to_str().ok()).map(str::to_string).or_else(|| q.get("after_seq").cloned());
+    let (replay, live) = st.team.log.after(asked.and_then(|s| s.trim().parse().ok()));
+    let one = |e: &crate::eventlog::Numbered| SseEvent::default().id(e.seq.to_string()).json_data(&e.event).unwrap_or_default();
+    let (first, upto): (Vec<SseEvent>, u64) = match replay {
+        crate::eventlog::Replay::From(missed) => {
+            let upto = missed.last().map_or(0, |e| e.seq);
+            // Where the screen is now, even when nothing has happened yet.
+            let here = SseEvent::default().event("here").id(upto.max(last).to_string()).data("");
+            (missed.iter().filter(|e| shown(e)).map(|e| one(e)).chain(std::iter::once(here)).collect(), upto)
+        }
+        crate::eventlog::Replay::Reset(last) => (vec![SseEvent::default().event("reset").id(last.to_string()).data(last.to_string())], last),
+    };
+    let after = tokio_stream::wrappers::BroadcastStream::new(live)
+        // Fell behind: end here, so the screen reconnects and replays instead of missing some.
+        .take_while(|ev| ev.is_ok())
         .filter_map(|ev| ev.ok())
-        .map(|ev| Ok::<_, Infallible>(SseEvent::default().json_data(ev).unwrap_or_default()));
-    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+        .filter(move |ev| ev.seq > upto && shown(ev))
+        .map(move |ev| one(&ev));
+    // A beat the page itself sees: silence means the line is dead.
+    let beat = tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(std::time::Duration::from_secs(20))).skip(1).map(|_| SseEvent::default().event("beat").data(""));
+    let all = tokio_stream::iter(first).chain(futures::stream::select(after, beat)).map(Ok::<_, Infallible>);
+    Sse::new(all).keep_alive(KeepAlive::default()).into_response()
 }
 
 /* ---------- A2A: other people's agents ---------- */

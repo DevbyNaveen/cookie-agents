@@ -19,3 +19,29 @@ jobs:
         run: cargo test --test consent_safety
       - name: clippy
         run: cargo clippy --all-features --all-targets -- -D warnings
+  # The agents' computers: their own crate.
+  parallax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: parallax
+      - name: what the terminal and world tests run
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap bsdutils
+      - name: tests
+        working-directory: parallax
+        run: cargo test
+  # The team: its own workspace.
+  team:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: tests
+        working-directory: desktop
+        run: cargo test -p cookie-team

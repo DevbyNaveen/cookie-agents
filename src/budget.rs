@@ -236,7 +236,27 @@ pub(crate) struct LoopGuard {
     /// `calls::rewrite_key`: that many later calls with the same key go
     /// through as written, each pass kept until a call uses it.
     rewrites: std::collections::HashMap<String, usize>,
+    /// Repeatable calls (`Tool::repeatable`) made this run.
+    known: std::collections::HashSet<String>,
+    /// What each repeatable call last gave (a hash), and how many times in a
+    /// row it gave that with nothing new tried in between.
+    same: std::collections::HashMap<String, (u64, usize)>,
 }
+
+/// What a repeatable call's result comes to.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Again {
+    Fine,
+    /// The same call keeps giving the same result: the model is told, with the result.
+    Told(String),
+    /// Told already, and it went on: the run stops.
+    Stop,
+}
+
+/// A repeatable call giving the same result this many times, with nothing new
+/// tried in between, is told so; at the second number the run stops.
+const SAME_RESULT_TOLD: usize = 4;
+const SAME_RESULT_STOP: usize = 8;
 
 /// What a repeated call comes to.
 #[derive(Debug, PartialEq)]
@@ -289,6 +309,33 @@ impl LoopGuard {
     pub(crate) fn did(&mut self, name: &str, args: &Value, output: &str) {
         let kept: String = output.chars().take(400).collect();
         self.done.insert(format!("{name}{args}"), kept);
+        // Something changed, so a command that gives the same again is a new fact.
+        self.same.clear();
+    }
+
+    /// A repeatable call ran and gave `output`. Repeating it is fine (that is
+    /// how tests are rerun and a build is watched); only the same result over
+    /// and over, with nothing new tried in between, is going round in circles.
+    pub(crate) fn ran_again(&mut self, name: &str, args: &Value, output: &str) -> Again {
+        use std::hash::{Hash, Hasher};
+        let key = format!("{name}{args}");
+        // A call never made before is something new being tried.
+        if self.known.insert(key.clone()) {
+            self.same.clear();
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        output.hash(&mut hasher);
+        let hash = hasher.finish();
+        let seen = self.same.entry(key).or_insert((hash, 0));
+        *seen = if seen.0 == hash { (hash, seen.1 + 1) } else { (hash, 1) };
+        match seen.1 {
+            n if n >= SAME_RESULT_STOP => Again::Stop,
+            n if n >= SAME_RESULT_TOLD => Again::Told(format!(
+                "\n[`{name}` has now been called with these same arguments {n} times and gave exactly this each time, with \
+                 nothing new tried in between. Change something, or try another way. At {SAME_RESULT_STOP} the job stops.]"
+            )),
+            _ => Again::Fine,
+        }
     }
 
     /// The person answered a request. `true` once they have said no three
@@ -375,6 +422,36 @@ mod tests {
         assert!(!guard.answered(false));
         assert!(!guard.answered(false));
         assert!(guard.answered(false), "three in a row");
+    }
+
+    #[test]
+    fn a_repeatable_call_is_judged_by_its_result_not_by_coming_back() {
+        use serde_json::json;
+        let test = json!({"command": "npm test"});
+        let mut guard = LoopGuard::default();
+        for i in 0..20 {
+            assert_eq!(guard.ran_again("run", &test, &format!("{i} failed")), Again::Fine, "a new result each time is progress");
+        }
+        let mut guard = LoopGuard::default();
+        for _ in 1..SAME_RESULT_TOLD {
+            assert_eq!(guard.ran_again("run", &test, "1 failed"), Again::Fine);
+        }
+        assert!(matches!(guard.ran_again("run", &test, "1 failed"), Again::Told(_)), "told at the fourth");
+        // An edit in between: the count starts again.
+        guard.did("edit", &json!({"a": 1}), "ok");
+        assert_eq!(guard.ran_again("run", &test, "1 failed"), Again::Fine);
+        // So does a command never tried before.
+        for _ in 0..2 {
+            guard.ran_again("run", &test, "1 failed");
+        }
+        guard.ran_again("run", &json!({"command": "cat log"}), "x");
+        assert_eq!(guard.ran_again("run", &test, "1 failed"), Again::Fine);
+        // Round and round with nothing new stops.
+        let mut last = Again::Fine;
+        for _ in 0..SAME_RESULT_STOP {
+            last = guard.ran_again("run", &test, "1 failed");
+        }
+        assert_eq!(last, Again::Stop);
     }
 
     #[test]

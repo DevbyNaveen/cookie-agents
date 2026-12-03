@@ -35,6 +35,9 @@ cat > /usr/local/bin/parallax-hosted-start <<'S'
 set -euo pipefail
 export PARALLAX_GATEWAY_SECRET="$(/snap/bin/aws ssm get-parameter --name /parallax/hosted/gateway-secret --with-decryption --query Parameter.Value --output text --region eu-north-1)"
 # Answer within the CDN's minute while a first boot copies its disk.
+# Other people's machines: only inside the jailer, and apps at their own addresses when there is a domain.
+export PARALLAX_REQUIRE_JAILER=1
+[ -f /etc/parallax-domain ] && export PARALLAX_DOMAIN="$(cat /etc/parallax-domain)"
 export PARALLAX_OPEN_WAIT_SECS=40 PARALLAX_HOME=/var/lib/parallax PARALLAX_BIND=0.0.0.0 HOME=/root
 exec /usr/local/bin/parallax serve --port 4610
 S

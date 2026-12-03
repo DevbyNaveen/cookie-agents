@@ -100,9 +100,21 @@ impl Agent {
             // Arguments that were not JSON: answered with what was wrong, never run.
             if let Some(wrong) = args.get(crate::provider::MALFORMED_ARGS).and_then(|v| v.as_str()) {
                 outcomes[index] = Some((format!("The arguments for `{name}` were not valid JSON ({wrong}). Send the call again with valid JSON."), true));
+                // The same broken call over and over is a loop like any other.
+                if let Err(Error::Loop(looping)) = loop_guard.see(name, args) {
+                    for outcome in outcomes.iter_mut().filter(|o| o.is_none()) {
+                        *outcome = Some(("Not run: the agent kept repeating the same calls, so the run stopped.".into(), true));
+                    }
+                    approved.clear();
+                    stop = Stop::Loop(looping);
+                    break;
+                }
                 continue;
             }
-            match loop_guard.see(name, args) {
+            // Rerunning tests, reading a file after an edit: judged by what it gives, after it ran.
+            let again = tools.iter().find(|t| t.spec().name == *name).is_some_and(|t| t.repeatable(args));
+            let seen = if again { Ok(crate::budget::Seen::Fine) } else { loop_guard.see(name, args) };
+            match seen {
                 Err(Error::Loop(looping)) => {
                     // Nothing in this batch runs, and every call is still answered.
                     for outcome in outcomes.iter_mut().filter(|o| o.is_none()) {
@@ -125,7 +137,7 @@ impl Agent {
             let spec = crate::tool::judged_spec(tool.as_ref(), args);
             // The same change twice is one change: the second is answered
             // with what the first returned, never sent again.
-            if spec.effect != Effect::Read {
+            if spec.effect != Effect::Read && !again {
                 if let Some(earlier) = loop_guard.already_done(name, args) {
                     outcomes[index] = Some((format!("{ALREADY_DONE}{earlier}"), false));
                     continue;
@@ -194,7 +206,7 @@ impl Agent {
                 } => answers,
                 _ = cancel.cancelled() => vec![false; requests.len()],
             };
-            for (position, (index, tool, _)) in asks.into_iter().enumerate() {
+            for (position, (index, tool, request)) in asks.into_iter().enumerate() {
                 // A short or missing answer is a no.
                 let yes = answers.get(position).copied().unwrap_or(false);
                 // Only a person's answer counts, and a cancelled wait is no answer.
@@ -209,7 +221,8 @@ impl Agent {
                 if yes {
                     approved.push((index, tool));
                 } else {
-                    outcomes[index] = Some(("The person declined this action.".into(), true));
+                    let why = approver.why_not(&request).await.map(|w| format!(" They said: {w}")).unwrap_or_default();
+                    outcomes[index] = Some((format!("The person declined this action.{why}"), true));
                 }
                 if stop_now && matches!(stop, Stop::No) {
                     stop = Stop::Declined;
@@ -219,8 +232,10 @@ impl Agent {
         }
         // What ran and what it was, for what is remembered afterwards.
         let effect_of = |index: usize, tool: &Arc<dyn Tool>| specs[index].as_ref().map_or(tool.spec().effect, |s| s.effect);
-        let ran: Vec<(usize, Effect, String)> =
-            approved.iter().map(|(index, tool)| (*index, effect_of(*index, tool), tool.spec().name.clone())).collect();
+        let ran: Vec<(usize, Effect, String, bool)> = approved
+            .iter()
+            .map(|(index, tool)| (*index, effect_of(*index, tool), tool.spec().name.clone(), tool.repeatable(&calls[*index].2)))
+            .collect();
 
         let run_one = |index: usize, tool: Arc<dyn Tool>| {
             let (id, name, args) = calls[index].clone();
@@ -228,7 +243,8 @@ impl Agent {
             let span = telemetry::tool_span(&name, &id);
             let recorder = span.clone();
             async move {
-                let attempt = if effect != Effect::Read {
+                // A repeatable call is not a one-time act: no receipt of an earlier run of it stands in its way.
+                let attempt = if effect != Effect::Read && !tool.repeatable(&args) {
                     match self.action_ledger.as_ref().map(|ledger|ledger.begin(&name,&args)).transpose() {
                         Ok(key) => key,
                         Err(e) => return (index, Err(e.to_string())),
@@ -276,7 +292,31 @@ impl Agent {
         }
         // Changes that worked are remembered; a check-after tool that worked
         // waits for an adapter-defined read proving its identity and changed fields.
-        for (index, effect, name) in ran {
+        for (index, effect, name, again) in ran {
+            // A repeatable call, whether it worked or failed: the same result over and over is a loop.
+            // One that was interrupted gave no result to judge.
+            if again {
+                if cancel.is_cancelled() {
+                    continue;
+                }
+                let Some((output, is_error)) = outcomes[index].as_mut() else { continue };
+                if !*is_error && effect != Effect::Read && self.check_after.contains(&name) {
+                    loop_guard.pending_check(name.clone(), calls[index].2.clone());
+                }
+                if effect == Effect::Read && !*is_error {
+                    loop_guard.observe_read(&name, output, &self.verification);
+                }
+                match loop_guard.ran_again(&calls[index].1, &calls[index].2, output) {
+                    crate::budget::Again::Fine => {}
+                    crate::budget::Again::Told(note) => output.push_str(&note),
+                    crate::budget::Again::Stop => {
+                        if matches!(stop, Stop::No) {
+                            stop = Stop::Loop(name);
+                        }
+                    }
+                }
+                continue;
+            }
             let Some((output, false)) = &outcomes[index] else { continue };
             if effect == Effect::Read {
                 loop_guard.observe_read(&name, output, &self.verification);

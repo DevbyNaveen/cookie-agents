@@ -58,6 +58,9 @@ impl Tool for Bridge {
     fn preview(&self, args: &Value) -> String {
         self.find(args).map(|t| t.preview(&args["args"])).unwrap_or_else(|| format!("{} {}", self.spec.name, args))
     }
+    fn repeatable(&self, args: &Value) -> bool {
+        self.find(args).is_some_and(|t| t.repeatable(&args["args"]))
+    }
 }
 
 fn bridge_name(effect: Effect) -> &'static str {

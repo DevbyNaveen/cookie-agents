@@ -358,15 +358,51 @@ async fn kill_group(pid: Option<u32>) {
     let _ = pid;
 }
 
-/// One output stream, read to the end, keeping the first `OUTPUT_CAP` bytes.
+/// One output stream, read to the end, keeping its start and its end (at most
+/// `OUTPUT_CAP` bytes together): what went wrong is usually said last.
 struct Captured {
-    kept: Arc<Mutex<(Vec<u8>, usize)>>,
+    kept: Arc<Mutex<Kept>>,
     task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// The first and the last `OUTPUT_CAP / 2` bytes of a stream.
+#[derive(Default)]
+struct Kept {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    total: usize,
+}
+
+impl Kept {
+    fn push(&mut self, mut bytes: &[u8]) {
+        self.total += bytes.len();
+        let room = (OUTPUT_CAP / 2).saturating_sub(self.head.len()).min(bytes.len());
+        self.head.extend_from_slice(&bytes[..room]);
+        bytes = &bytes[room..];
+        self.tail.extend(bytes);
+        let over = self.tail.len().saturating_sub(OUTPUT_CAP / 2);
+        self.tail.drain(..over);
+    }
+
+    fn text(&self, label: &str) -> String {
+        let tail: Vec<u8> = self.tail.iter().copied().collect();
+        let left_out = self.total - self.head.len() - tail.len();
+        if left_out == 0 {
+            let all: Vec<u8> = self.head.iter().copied().chain(tail).collect();
+            return String::from_utf8_lossy(&all).into_owned();
+        }
+        format!(
+            "{}\n[{label} truncated: {} bytes, {left_out} left out here]\n{}",
+            String::from_utf8_lossy(&self.head),
+            self.total,
+            String::from_utf8_lossy(&tail)
+        )
+    }
 }
 
 impl Captured {
     fn start(stream: Option<impl AsyncRead + Unpin + Send + 'static>) -> Self {
-        let kept: Arc<Mutex<(Vec<u8>, usize)>> = Arc::default();
+        let kept: Arc<Mutex<Kept>> = Arc::default();
         let task = stream.map(|mut stream| {
             let kept = kept.clone();
             tokio::spawn(async move {
@@ -375,10 +411,7 @@ impl Captured {
                     if n == 0 {
                         break;
                     }
-                    let mut kept = kept.lock().unwrap();
-                    let room = OUTPUT_CAP.saturating_sub(kept.0.len());
-                    kept.0.extend_from_slice(&chunk[..n.min(room)]);
-                    kept.1 += n;
+                    kept.lock().unwrap().push(&chunk[..n]);
                 }
             })
         });
@@ -394,11 +427,7 @@ impl Captured {
                 abort.abort();
             }
         }
-        let (bytes, total) = &*self.kept.lock().unwrap();
-        let mut text = format!("{label}:\n{}", String::from_utf8_lossy(bytes));
-        if *total > bytes.len() {
-            text.push_str(&format!("\n[{label} truncated: {total} bytes, first {} shown]", bytes.len()));
-        }
+        let mut text = format!("{label}:\n{}", self.kept.lock().unwrap().text(label));
         if !text.ends_with('\n') {
             text.push('\n');
         }
@@ -418,6 +447,12 @@ impl Tool for CommandTool {
 
     async fn call_in(&self, args: Value, context: &ToolContext) -> std::result::Result<String, String> {
         self.run(&args, &context.cancel).await
+    }
+
+    /// Confined to its own folder, a command may run again (tests after a fix).
+    /// Unconfined, it could send or pay: the same one is never run twice.
+    fn repeatable(&self, _args: &Value) -> bool {
+        self.sandbox.confines()
     }
 
     fn preview(&self, args: &Value) -> String {
@@ -498,7 +533,7 @@ mod tests {
     async fn long_output_is_cut_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let out = unconfined(dir.path()).call(json!({"command": "head -c 100000 /dev/zero | tr '\\0' a"})).await.unwrap();
-        assert!(out.contains(&format!("[stdout truncated: 100000 bytes, first {OUTPUT_CAP} shown]")), "{}", &out[out.len() - 200..]);
+        assert!(out.contains(&format!("[stdout truncated: 100000 bytes, {} left out here]", 100_000 - OUTPUT_CAP)), "{}", &out[out.len() - 200..]);
         assert!(out.len() < OUTPUT_CAP + 300);
     }
 

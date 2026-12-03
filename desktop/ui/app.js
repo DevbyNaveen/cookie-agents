@@ -31,6 +31,8 @@ const STARTERS = [
   { name: "Chief of Staff", shape: "star", job: "Help me plan the week: what matters, what can wait, and what I promised people. Ask before assuming." },
   // Comes with its own software (a plan, a workout log, a body tracker, a progress chart, a check-in form).
   { name: "Gym Trainer", shape: "mochi", template: "gym-trainer", job: "Be my gym coach. Plan my week in the plan calendar, log every workout I tell you about in the workout log, keep my body tracker up to date, and read the progress chart before you change my plan. Keep it safe: never push through pain." },
+  // Builds and runs apps on its own computer, and has its work checked (`coder`).
+  { name: "Builder", shape: "crystal", template: "builder", job: "Build the app I describe: make it, run it, open it and use every part of it yourself, fix what is wrong, and show me when it works." },
   { name: "Writing Desk", shape: "wisp", job: "Turn my rough notes into posts and emails in my own voice. Keep it short and plain." },
   { name: "Lead Pipeline Desk", shape: "crystal", job: "Qualify new inbound leads against my notes and draft a short, personal first reply for the good ones." },
   { name: "Invoice Chaser", shape: "macaron", job: "Keep track of invoices I tell you about and draft polite reminders for the ones that are overdue." },
@@ -2279,7 +2281,7 @@ function pick(c) {
   form.job.value = c.own ? "" : c.job;
   form.model.value = form.model.value || defaultModel();
   $("hs-name").textContent = c.own ? "Your own agent" : c.name;
-  $("hs-tag").textContent = c.own ? "Give it a name and one job." : c.template ? "Comes with its own software" : "Ready to hire";
+  $("hs-tag").textContent = c.own ? "Give it a name and one job." : c.template === "builder" ? "Builds apps on its own computer" : c.template ? "Comes with its own software" : "Ready to hire";
   $("hire-error").hidden = true;
   paintSheetFace(c);
   showLooks(c);

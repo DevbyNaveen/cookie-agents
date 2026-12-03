@@ -19,8 +19,29 @@ use crate::store::ApprovalRecord;
 use crate::{util, Team};
 
 pub(crate) struct Pending {
+    /// Exactly what was asked (`mark`): a yes is for this and nothing else.
+    pub(crate) mark: String,
     pub(crate) approval: Approval,
     answer: oneshot::Sender<bool>,
+}
+
+/// A request that was waiting when Cookie closed: shown again at once, and taken up by the job
+/// when it picks up and asks for exactly the same thing. An answer given before then waits for it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Waiting {
+    pub(crate) mark: String,
+    pub(crate) approval: Approval,
+    #[serde(default)]
+    pub(crate) answer: Option<bool>,
+}
+
+/// How long a request from before a restart is kept.
+const WAITING_SECS: u64 = 24 * 3600;
+
+fn mark(agent: &str, req: &ApprovalRequest) -> String {
+    use sha2::{Digest, Sha256};
+    let whole = serde_json::json!([agent, req.tool, effect_name(req.effect), req.preview, req.from_data]).to_string();
+    Sha256::digest(whole.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// How a job's approver behaves.
@@ -65,6 +86,7 @@ struct Forget<'a> {
 impl Drop for Forget<'_> {
     fn drop(&mut self) {
         if self.team.pending.lock().unwrap().remove(&self.id).is_some() {
+            self.team.save_pending();
             self.team.emit(TeamEvent::Answered { id: self.id.clone(), agent: String::new(), yes: false, by: "stopped".into() });
         }
     }
@@ -128,7 +150,14 @@ impl Approver for Broker {
         } else {
             None
         };
-        let id = util::new_id("ask");
+        let mark = mark(&self.agent, req);
+        // Asked before a restart: the same card, and its answer when there is one already.
+        let before = if self.mode == Mode::Ask { team.take_waiting(&mark) } else { None };
+        if let Some(yes) = before.as_ref().and_then(|w| w.answer) {
+            self.log.lock().unwrap().push(ApprovalRecord { tool: req.tool.clone(), effect: effect_name(req.effect).into(), preview: util::clip(&req.preview, 2000), outcome: if yes { "yes" } else { "no" }.into(), checker: None });
+            return yes;
+        }
+        let id = before.map(|w| w.approval.id).unwrap_or_else(|| util::new_id("ask"));
         let approval = Approval {
             id: id.clone(),
             agent: self.agent.clone(),
@@ -143,7 +172,8 @@ impl Approver for Broker {
             asked_at: util::now(),
         };
         let (tx, rx) = oneshot::channel();
-        team.pending.lock().unwrap().insert(id.clone(), Pending { approval: approval.clone(), answer: tx });
+        team.pending.lock().unwrap().insert(id.clone(), Pending { mark, approval: approval.clone(), answer: tx });
+        team.save_pending();
         let guard = Forget { team: &team, id: id.clone() };
         team.emit(TeamEvent::Asked { approval: approval.clone() });
         team.notice(&self.agent, &format!("{} needs your yes", self.agent_name), &util::clip(&req.preview, 200), Some(&self.job), true);
@@ -165,6 +195,7 @@ impl Approver for Broker {
         };
         if unanswered {
             if team.pending.lock().unwrap().remove(&id).is_some() {
+                team.save_pending();
                 team.emit(TeamEvent::Answered { id: id.clone(), agent: self.agent.clone(), yes: false, by: "timeout".into() });
             }
             team.notice(
@@ -189,21 +220,75 @@ impl Approver for Broker {
     fn is_person(&self) -> bool {
         self.mode == Mode::Ask
     }
+
+    async fn why_not(&self, req: &ApprovalRequest) -> Option<String> {
+        self.team.upgrade()?.whys.lock().unwrap().remove(&mark(&self.agent, req))
+    }
 }
 
 impl Team {
+    /// A no with a word on what to do instead.
+    pub fn decline(&self, id: &str, why: &str, by: &str) -> Result<(), String> {
+        let why = util::clip(why.trim(), 1_000);
+        let mark = self.pending.lock().unwrap().get(id).map(|p| p.mark.clone());
+        if let (Some(mark), false) = (mark, why.is_empty()) {
+            self.whys.lock().unwrap().insert(mark, why);
+        }
+        self.answer(id, false, by)
+    }
+
+    fn pending_path(&self) -> std::path::PathBuf {
+        self.paths.root.join("approvals-waiting.json")
+    }
+
+    /// Keep what is waiting, so a restart doesn't lose it.
+    pub(crate) fn save_pending(&self) {
+        let mut all: Vec<Waiting> = self.pending.lock().unwrap().values().map(|p| Waiting { mark: p.mark.clone(), approval: p.approval.clone(), answer: None }).collect();
+        all.extend(self.waiting.lock().unwrap().iter().cloned());
+        if let Err(e) = util::write_json(&self.pending_path(), &all) {
+            tracing::warn!("what is waiting for a yes couldn't be saved: {e}");
+        }
+    }
+
+    pub(crate) fn load_waiting(root: &std::path::Path) -> Vec<Waiting> {
+        let all: Vec<Waiting> = util::read_json(&root.join("approvals-waiting.json"));
+        all.into_iter().filter(|w| util::now().saturating_sub(w.approval.asked_at) < WAITING_SECS).collect()
+    }
+
+    fn take_waiting(&self, mark: &str) -> Option<Waiting> {
+        let mut w = self.waiting.lock().unwrap();
+        let at = w.iter().position(|w| w.mark == mark && util::now().saturating_sub(w.approval.asked_at) < WAITING_SECS)?;
+        let one = w.remove(at);
+        drop(w);
+        self.save_pending();
+        Some(one)
+    }
+
     /// Everything waiting for a yes, oldest first.
     pub fn pending_approvals(&self) -> Vec<Approval> {
         let mut v: Vec<Approval> = self.pending.lock().unwrap().values().map(|p| p.approval.clone()).collect();
+        v.extend(self.waiting.lock().unwrap().iter().filter(|w| w.answer.is_none()).map(|w| w.approval.clone()));
         v.sort_by_key(|a| a.asked_at);
         v
     }
 
     /// Answer a request. `by` names the surface (window, telegram, runner).
     pub fn answer(&self, id: &str, yes: bool, by: &str) -> Result<(), String> {
+        {
+            let mut waiting = self.waiting.lock().unwrap();
+            if let Some(w) = waiting.iter_mut().find(|w| w.approval.id == id && w.answer.is_none()) {
+                w.answer = Some(yes);
+                let agent = w.approval.agent.clone();
+                drop(waiting);
+                self.save_pending();
+                self.emit(TeamEvent::Answered { id: id.to_string(), agent, yes, by: by.to_string() });
+                return Ok(());
+            }
+        }
         let p = self.pending.lock().unwrap().remove(id).ok_or("That request was already answered or its job ended.")?;
         let agent = p.approval.agent.clone();
         let _ = p.answer.send(yes);
+        self.save_pending();
         self.emit(TeamEvent::Answered { id: id.to_string(), agent, yes, by: by.to_string() });
         Ok(())
     }

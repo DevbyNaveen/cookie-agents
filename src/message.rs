@@ -275,6 +275,30 @@ impl Message {
         &self.origin
     }
 
+    /// Leave out the pictures `drop` says yes to, with a word in their place.
+    pub(crate) fn without_pictures(&mut self, drop: &mut dyn FnMut(usize) -> bool) {
+        for c in &mut self.content {
+            if let Content::Image { data, .. } = c {
+                if drop(data.len()) {
+                    *c = Content::Text { text: "[an earlier picture, left out]".into() };
+                }
+            }
+        }
+    }
+
+    /// This message with each long text kept to its start and end.
+    pub(crate) fn with_ends(&self, most: usize) -> Self {
+        let mut m = self.clone();
+        for c in &mut m.content {
+            match c {
+                Content::Text { text } => *text = crate::judge::ends(text, most),
+                Content::ToolResult { output, .. } => *output = crate::judge::ends(output, most),
+                _ => {}
+            }
+        }
+        m
+    }
+
     pub fn text(&self) -> String {
         self.content
             .iter()

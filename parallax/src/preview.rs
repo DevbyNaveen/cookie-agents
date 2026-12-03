@@ -236,6 +236,18 @@ impl Engine for Hosting {
     }
 }
 
+/// Every app that was live when this host stopped, started again.
+pub async fn restore(home: &Path) {
+    for e in std::fs::read_dir(home.join("hosting")).into_iter().flatten().flatten() {
+        let h: Hosted = util::read_json(&e.path().join("app.json"));
+        if let Some(r) = h.live.and_then(|n| h.releases.iter().find(|r| r.n == n)) {
+            if let Err(e) = go_live(home, &h.app, r.n, &r.command).await {
+                eprintln!("parallax: {} didn't start again: {}", h.app, util::clip(&e, 200));
+            }
+        }
+    }
+}
+
 /// Forward one request to a route's app (the preview and live addresses).
 pub async fn forward(route: &str, method: &str, path_and_query: &str, headers: &[(String, String)], body: Vec<u8>) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
     let port = port_of(route).ok_or("No app is running there.")?;

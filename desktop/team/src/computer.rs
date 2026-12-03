@@ -227,6 +227,11 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
             }
             continue;
         }
+        // An app being built (`build`) has only a machine of its own, wherever Cookie runs: never a world,
+        // whose apps use this computer's network. Nor has anyone on a host for many people.
+        if team.owner.get().is_some() || crate::build::id_ok(agent) {
+            continue;
+        }
         let effect = if LOOKS.contains(&name.as_str()) { Effect::Read } else { Effect::Write };
         let (t, a, n) = (Arc::downgrade(team), agent.to_string(), name.clone());
         out.push(Arc::new(tool(&name, spec["description"].as_str().unwrap_or(""), spec["inputSchema"].clone(), effect, move |args: Value| {
@@ -254,10 +259,18 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
 /// are held to the plan; a long job it starts is watched until it ends.
 pub(crate) fn vault_tool(team: &Arc<Team>, agent: &str, spec: &Value, about: &str) -> Arc<dyn Tool> {
     let name = spec["name"].as_str().unwrap_or_default().to_string();
-    let effect = if matches!(name.as_str(), "parallax_vaults" | "parallax_vault_look" | "parallax_vault_job") { Effect::Read } else { Effect::Write };
+    // Going live reaches everyone: the person is asked.
+    let effect = if VAULT_LOOKS.contains(&name.as_str()) { Effect::Read } else if name == "parallax_vault_publish" { Effect::Outbound } else { Effect::Write };
+    // Its own machine: running, reading or writing the same again is a new act (tests after a fix).
+    // Throwing a vault away is not.
+    let repeats = !matches!(name.as_str(), "parallax_vault_discard" | "parallax_vault_publish");
     let (t, a, n) = (Arc::downgrade(team), agent.to_string(), name.clone());
     let about = format!("{} {about}", spec["description"].as_str().unwrap_or(""));
-    Arc::new(tool(&name, &about, spec["inputSchema"].clone(), effect, move |mut args: Value| {
+    let mut schema = spec["inputSchema"].clone();
+    if matches!(name.as_str(), "parallax_vault_run" | "parallax_vault_term" | "parallax_vault_job_start" | "parallax_vault_app" | "parallax_vault_publish") {
+        schema["properties"]["secrets"] = json!({"type": "array", "items": {"type": "string"}, "description": "names of the person's secrets this command needs, put in its environment (see secret_names); name only what it uses"});
+    }
+    let made = tool(&name, &about, schema, effect, move |mut args: Value| {
         let (t, a, n) = (t.clone(), a.clone(), n.clone());
         async move {
             let team = t.upgrade().ok_or("Cookie is closing.")?;
@@ -266,17 +279,106 @@ pub(crate) fn vault_tool(team: &Arc<Team>, agent: &str, spec: &Value, about: &st
                 team.may_start_job()?;
             }
             let (vault, label) = (args["name"].as_str().unwrap_or("").to_string(), args["label"].as_str().unwrap_or("").to_string());
-            let r = team.vault_call(&a, &n, args).await?;
+            // A secret as it was shown to the model (masked) must not be written over the real one.
+            if matches!(n.as_str(), "parallax_vault_write" | "parallax_vault_edit") {
+                let mut texts = vec![args["content"].as_str().unwrap_or(""), args["new_text"].as_str().unwrap_or("")];
+                texts.extend(args["edits"].as_array().into_iter().flatten().filter_map(|e| e["new_text"].as_str()));
+                if let Some(m) = texts.into_iter().find_map(cookie_harness::redact::masked_in) {
+                    return Err(format!("`{m}` is how a secret was shown to you, not the secret: writing it would break the real one. Edit only the lines around it."));
+                }
+            }
+            // The person's secrets, only those this call names, only into its command (`coder`).
+            if let Some(names) = args["secrets"].as_array().cloned() {
+                if parallax::sizes::vault_available().is_err() && team.computer().is_some() {
+                    return Err("Secrets can't go to your own cloud computer: its command channel keeps a record. Use Cookie's hosted computer or a host of your own.".into());
+                }
+                args["env"] = team.secrets_named(&a, &names)?;
+                args.as_object_mut().map(|o| o.remove("secrets"));
+            } else if let Some(o) = args.as_object_mut() {
+                // Only Cookie fills this in.
+                o.remove("env");
+            }
+            if n == "parallax_vault_page" {
+                // Its picture comes back with the words and is shown to the model below. A person's own
+                // cloud computer answers over a channel too narrow for one: words only there.
+                args["shot_in_text"] = json!(true);
+                if parallax::sizes::vault_available().is_err() && team.computer().is_some() {
+                    args["picture"] = json!(false);
+                }
+            }
+            // Values leave the output on the machine's own side of any cut, so none is left in half.
+            // (Never sent to the person's own cloud computer, whose command channel keeps a record.)
+            if parallax::sizes::vault_available().is_ok() || team.computer().is_none() {
+                args["hide"] = json!(team.secret_values(&a));
+            } else if let Some(o) = args.as_object_mut() {
+                o.remove("hide");
+            }
+            let mut r = team.vault_call(&a, &n, args).await?;
+            if n == "parallax_vault_page" {
+                if let Some(Value::String(shot)) = r.as_object_mut().and_then(|o| o.remove("shot")) {
+                    use base64::Engine as _;
+                    let shown = base64::engine::general_purpose::STANDARD.decode(shot).is_ok_and(|b| cookie_harness::attach_image("image/jpeg", b));
+                    r["picture"] = json!(if shown { "shown to you with this answer" } else { "not shown here" });
+                }
+                // The browser is being set up there: watched like any long job, so you're told when it ends.
+                if r["setting_up"] == true && r["job"].is_string() && !team.watched_jobs().iter().any(|w| w.agent == a && r["job"] == w.job.as_str()) {
+                    team.watch_job(&a, &vault, &r, "set up the browser that checks apps");
+                }
+            }
             if n == "parallax_vault_job_start" {
                 team.watch_job(&a, &vault, &r, &label);
             }
-            Ok(util::clip(&match r {
+            let words = match r {
                 Value::String(s) => s,
+                v if v["session"].is_string() => format!(
+                    "Terminal `{}`: {}{}{}\n{}{}{}",
+                    v["session"].as_str().unwrap_or(""),
+                    v["state"].as_str().unwrap_or(""),
+                    v["exit_code"].as_i64().map(|c| format!(", exit {c}")).unwrap_or_default(),
+                    if v["state"] == "running" { format!(" for {} s", v["seconds"]) } else { String::new() },
+                    v["output"].as_str().unwrap_or(""),
+                    v["lost"].as_str().map(|n| format!("\n[{n}]")).unwrap_or_default(),
+                    v["note"].as_str().map(|n| format!("\n[{n}]")).unwrap_or_default()
+                ),
                 v if v["output"].is_string() => format!("exit {}\n{}", v["code"], v["output"].as_str().unwrap_or("")),
-                v => serde_json::to_string_pretty(&v).unwrap_or_default(),
-            }, 30_000))
+                v => vault_words(&v),
+            };
+            // A value the person gave as a secret never comes back, whatever printed it.
+            Ok(util::clip(&team.without_secrets(&a, &words), 30_000))
         }
-    }))
+    });
+    // Looking at several things at once is one wait, not several.
+    let made = if matches!(name.as_str(), "parallax_vault_read" | "parallax_vault_search" | "parallax_vault_files") { made.parallel_safe() } else { made };
+    if repeats {
+        Arc::new(made.repeatable())
+    } else {
+        Arc::new(made)
+    }
+}
+
+/// Vault calls that change nothing.
+const VAULT_LOOKS: &[&str] = &["parallax_vaults", "parallax_vault_look", "parallax_vault_job", "parallax_vault_read", "parallax_vault_search", "parallax_vault_files"];
+
+/// A vault's answer as a model reads it best: code and output as they are, not escaped inside JSON.
+fn vault_words(v: &Value) -> String {
+    let more = v["more"].as_str().map(|m| format!("\n[{m}]")).unwrap_or_default();
+    if let (Some(file), Some(text)) = (v["file"].as_str(), v["text"].as_str()) {
+        return format!("{file} ({} lines)\n{text}{more}", v["lines"]);
+    }
+    if let (Some(path), Some(now)) = (v["edited"].as_str(), v["now"].as_str()) {
+        let bad = v["problems"].as_str().map(|p| format!("\n[Type errors in it now:]\n{p}")).unwrap_or_default();
+        return format!("Edited {path} (lines {}). It now reads:\n{now}{bad}", v["at_lines"]);
+    }
+    if let (Some(folder), Some(list)) = (v["folder"].as_str(), v["contents"].as_str()) {
+        return format!("{folder} is a folder:\n{list}");
+    }
+    if let Some(lines) = v["lines"].as_str() {
+        return format!("{} matches{}\n{lines}", v["matches"], if v["more"] == true { " (there are more: narrow the pattern)" } else { "" });
+    }
+    if let Some(files) = v["files"].as_str() {
+        return format!("{} files{}\n{files}", v["count"], if v["more"] == true { " (there are more: narrow it)" } else { "" });
+    }
+    serde_json::to_string_pretty(v).unwrap_or_default()
 }
 
 /// The agent's own software: look at it, change it (through Do), undo.

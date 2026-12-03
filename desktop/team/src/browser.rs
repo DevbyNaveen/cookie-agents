@@ -211,6 +211,35 @@ impl Gate {
     }
 }
 
+type Problems = Arc<std::sync::Mutex<Vec<String>>>;
+/// The most problems kept for one page.
+const PROBLEMS_KEPT: usize = 40;
+
+/// One problem a page reported, as a line; `None` when the event isn't one.
+fn problem_of(method: &str, p: &Value) -> Option<String> {
+    let line = match method {
+        "Runtime.exceptionThrown" => {
+            let d = &p["exceptionDetails"];
+            format!("script error: {}", d.pointer("/exception/description").or(d.get("text")).and_then(Value::as_str).unwrap_or("unknown"))
+        }
+        "Runtime.consoleAPICalled" if matches!(p["type"].as_str(), Some("error" | "warning" | "assert")) => {
+            let words: Vec<String> = p["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| a["value"].as_str().or(a["description"].as_str()).map(str::to_string).unwrap_or_else(|| a["value"].to_string()))
+                .collect();
+            format!("console {}: {}", p["type"].as_str().unwrap_or("error"), words.join(" "))
+        }
+        "Log.entryAdded" if matches!(p.pointer("/entry/level").and_then(Value::as_str), Some("error" | "warning")) => {
+            let e = &p["entry"];
+            format!("{}: {} {}", e["level"].as_str().unwrap_or("error"), e["text"].as_str().unwrap_or(""), e["url"].as_str().unwrap_or(""))
+        }
+        _ => return None,
+    };
+    Some(crate::util::clip(&line.split_whitespace().collect::<Vec<_>>().join(" "), 400))
+}
+
 /// One running headless browser for one agent.
 struct Session {
     child: tokio::process::Child,
@@ -219,6 +248,8 @@ struct Session {
     next: Arc<AtomicU64>,
     used: Instant,
     gate: Arc<std::sync::Mutex<Gate>>,
+    /// What went wrong on the page since it was opened: script and console errors, failed requests.
+    problems: Problems,
     reader: tokio::task::JoinHandle<()>,
 }
 
@@ -274,7 +305,7 @@ impl Session {
 }
 
 /// Answers go to whoever asked; every request the browser wants to make is put to the gate.
-fn spawn_reader(mut stream: futures::stream::SplitStream<Ws>, sink: Arc<Mutex<Sink>>, pending: Pending, next: Arc<AtomicU64>, gate: Arc<std::sync::Mutex<Gate>>) -> tokio::task::JoinHandle<()> {
+fn spawn_reader(mut stream: futures::stream::SplitStream<Ws>, sink: Arc<Mutex<Sink>>, pending: Pending, next: Arc<AtomicU64>, gate: Arc<std::sync::Mutex<Gate>>, problems: Problems) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(Ok(msg)) = stream.next().await {
             let WsMessage::Text(t) = msg else { continue };
@@ -286,6 +317,12 @@ fn spawn_reader(mut stream: futures::stream::SplitStream<Ws>, sink: Arc<Mutex<Si
                 continue;
             }
             if v["method"] != "Fetch.requestPaused" {
+                if let Some(line) = v["method"].as_str().and_then(|m| problem_of(m, &v["params"])) {
+                    let mut kept = problems.lock().unwrap();
+                    if kept.len() < PROBLEMS_KEPT && !kept.contains(&line) {
+                        kept.push(line);
+                    }
+                }
                 continue;
             }
             let p = &v["params"];
@@ -388,10 +425,12 @@ async fn launch(bin: &Path, profile: &Path, signed_in: HashSet<String>) -> Resul
     let pending: Pending = Arc::default();
     let next = Arc::new(AtomicU64::new(1));
     let gate = Arc::new(std::sync::Mutex::new(Gate { signed_in, ..Gate::default() }));
-    let reader = spawn_reader(stream, sink.clone(), pending.clone(), next.clone(), gate.clone());
-    let mut s = Session { child, sink, pending, next, used: Instant::now(), gate, reader };
+    let problems: Problems = Arc::default();
+    let reader = spawn_reader(stream, sink.clone(), pending.clone(), next.clone(), gate.clone(), problems.clone());
+    let mut s = Session { child, sink, pending, next, used: Instant::now(), gate, problems, reader };
     s.call("Page.enable", json!({})).await?;
     s.call("Runtime.enable", json!({})).await?;
+    s.call("Log.enable", json!({})).await?;
     let frame = s.call("Page.getFrameTree", json!({})).await?.pointer("/frameTree/frame/id").and_then(Value::as_str).unwrap_or("").to_string();
     s.gate.lock().unwrap().main_frame = frame;
     // From here on, nothing leaves this browser without passing the gate.
@@ -629,6 +668,7 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
     let (t4, a4) = mk(&t);
     let (t5, a5) = mk(&t);
     let (t6, a6) = mk(&t);
+    let (t7, a7) = mk(&t);
     let (p3, p4) = (agent.to_string(), agent.to_string());
     vec![
         Arc::new(
@@ -650,6 +690,7 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
                             g.site = host_of(&url).map(|h| site_of(&h));
                             g.free = false;
                         }
+                        s.problems.lock().unwrap().clear();
                         s.call("Page.navigate", json!({"url": url})).await?;
                         s.settle().await;
                         // A new run starts here (`browser_runs`).
@@ -675,7 +716,9 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
                     read_page(&a, &mut s, Some(&team.paths.work(&a))).await
                 }
             },
-        )),
+        )
+        // The page changes on its own: reading it again is a new look.
+        .repeatable()),
         Arc::new(
             tool(
                 "browser_click",
@@ -739,7 +782,7 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
         ),
         Arc::new(tool(
             "browser_screenshot",
-            "Save a screenshot of the page your browser is on into your folder (browser-shots/), and say where.",
+            "See the page your browser is on: the picture is shown to you, and kept in your folder (browser-shots/).",
             json!({"type": "object", "properties": {}}),
             Effect::Read,
             move |_args: Value| {
@@ -754,11 +797,30 @@ pub(crate) fn tools(team: &Arc<Team>, agent: &str) -> Vec<Arc<dyn Tool>> {
                     let dir = team.paths.work(&a).join("browser-shots");
                     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                     let name = format!("{}.png", crate::util::now());
-                    std::fs::write(dir.join(&name), png).map_err(|e| e.to_string())?;
-                    Ok(format!("Saved browser-shots/{name} in your folder."))
+                    std::fs::write(dir.join(&name), &png).map_err(|e| e.to_string())?;
+                    let shown = cookie_harness::attach_image("image/png", png);
+                    Ok(format!("Saved browser-shots/{name} in your folder.{}", if shown { " The picture is shown to you with this answer." } else { "" }))
                 }
             },
-        )),
+        )
+        .repeatable()),
+        Arc::new(tool(
+            "browser_problems",
+            "What went wrong on the page your browser is on, since you opened it: script errors, console errors and warnings, requests that failed. Use it to check a page you built.",
+            json!({"type": "object", "properties": {}}),
+            Effect::Read,
+            move |_args: Value| {
+                let (t, a) = (t7.clone(), a7.clone());
+                async move {
+                    let team = t.upgrade().ok_or("Cookie is closing.")?;
+                    let s = session(&team, &a).await?;
+                    let s = s.lock().await;
+                    let found = s.problems.lock().unwrap().clone();
+                    Ok(if found.is_empty() { "The page reported no problems.".to_string() } else { found.join("\n") })
+                }
+            },
+        )
+        .repeatable()),
         Arc::new(tool(
             "browser_back",
             "Go back one page in your browser, and read it.",

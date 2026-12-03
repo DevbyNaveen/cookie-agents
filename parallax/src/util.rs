@@ -55,6 +55,19 @@ pub fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>()) }
 }
 
+/// The start and the end of a text, with how much was left out between: what went wrong is
+/// usually said last.
+pub fn ends(s: &str, most: usize) -> String {
+    let n = s.chars().count();
+    if n <= most {
+        return s.to_string();
+    }
+    let (head, tail) = (most / 3, most - most / 3);
+    let start: String = s.chars().take(head).collect();
+    let end: String = s.chars().skip(n - tail).collect();
+    format!("{start}\n[… {} characters left out …]\n{end}", n - most)
+}
+
 /// A path inside `root` from a relative one: no `..`, no absolute paths, no
 /// symlink leading out. The file need not exist yet.
 pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {

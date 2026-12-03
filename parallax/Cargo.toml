@@ -17,6 +17,9 @@ async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.22"
 futures = "0.3"
+# Apps in a vault (`vault_apps`): the versions axum and reqwest already bring.
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }

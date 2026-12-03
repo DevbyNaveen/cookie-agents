@@ -175,6 +175,12 @@ impl Team {
 
     /// A site's addresses: its private link always, its public one when it is public.
     pub fn site_links(&self, base: &str, s: &Site) -> Value {
+        // With an apps address like `https://*.apps.example`, each site has a host of its own: no site
+        // can reach another's pages, cookies or storage.
+        if base.contains("://*.") {
+            let base = base.replacen("*", &s.slug, 1);
+            return json!({"private": format!("{base}/~{}/{}/", s.key, s.slug), "public": s.public.then(|| format!("{base}/"))});
+        }
         json!({"private": format!("{base}/~{}/{}/", s.key, s.slug), "public": s.public.then(|| format!("{base}/{}/", s.slug))})
     }
 
@@ -320,6 +326,26 @@ impl Team {
         Ok(())
     }
 
+    /// Where a request is asking in the one-address form, when it is on the apps address; `None` when it is
+    /// not. `Some(Err)`: on it, but no site's.
+    pub fn site_path(apps: &str, host: &str, path: &str) -> Option<Result<String, ()>> {
+        let apps = apps.split("://").nth(1).unwrap_or("").trim_end_matches('/').to_ascii_lowercase();
+        if apps.is_empty() {
+            return None;
+        }
+        let Some(suffix) = apps.strip_prefix('*') else { return (host == apps).then(|| Ok(path.to_string())) };
+        let slug = host.strip_suffix(suffix).filter(|_| suffix.starts_with('.'))?;
+        if slug.is_empty() || slug.contains('.') || slug_of(slug) != slug {
+            return Some(Err(()));
+        }
+        Some(match path.strip_prefix("/~").and_then(|p| p.split_once('/')) {
+            // A private link names its site; on another site's host it opens nothing.
+            Some((_, rest)) if rest == slug || rest.starts_with(&format!("{slug}/")) => Ok(path.to_string()),
+            Some(_) => Err(()),
+            None => Ok(format!("/{slug}{path}")),
+        })
+    }
+
     /// The file a request on the apps address asks for: `(status, media type, path, private)`.
     /// `/<slug>/…` for a public site; `/~<key>/<slug>/…` for any site by its private link.
     pub fn site_file(&self, path: &str) -> Result<(PathBuf, &'static str, bool), u16> {
@@ -453,6 +479,17 @@ mod tests {
         assert!(looks_like_phishing("<form action='https://evil.example/collect'><input type=password></form>").unwrap().contains("another site"));
         assert!(looks_like_phishing("<form action=\"/login\"><input type=\"password\"></form><p>My app</p>").is_none(), "an app's own login");
         assert!(looks_like_phishing("<p>Sign in to Google to continue</p>").is_none(), "no password asked");
+    }
+
+    #[test]
+    fn each_site_answers_only_on_its_own_host() {
+        let at = |h: &str, p: &str| Team::site_path("https://*.apps.example", h, p);
+        assert_eq!(at("shop.apps.example", "/a.js"), Some(Ok("/shop/a.js".into())));
+        assert_eq!(at("shop.apps.example", "/~k/shop/a.js"), Some(Ok("/~k/shop/a.js".into())));
+        assert_eq!(at("shop.apps.example", "/~k/other/a.js"), Some(Err(())));
+        assert_eq!(at("a.b.apps.example", "/"), Some(Err(())), "never the team's own pages");
+        assert_eq!(at("cookie.example", "/"), None);
+        assert_eq!(Team::site_path("https://apps.example", "apps.example", "/shop/"), Some(Ok("/shop/".into())));
     }
 
     #[test]

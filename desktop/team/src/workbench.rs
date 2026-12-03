@@ -32,7 +32,45 @@ pub struct Question {
     pub agent_name: String,
     pub question: String,
     pub choices: Vec<String>,
+    /// A short form, when several things are asked at once (apps being built only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Field>,
     pub asked_at: u64,
+}
+
+/// One thing a form asks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Field {
+    pub label: String,
+    /// `text`, `choice`, `yes_no` or `colour`.
+    pub kind: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    /// Shown only when an earlier field, by its place from 0, has this answer.
+    #[serde(default)]
+    pub show_if: Option<(usize, String)>,
+}
+
+/// The fields a call asks for, the ones that make sense; at most six.
+fn fields_of(v: &serde_json::Value) -> Vec<Field> {
+    let mut out: Vec<Field> = Vec::new();
+    for f in v.as_array().into_iter().flatten().take(6) {
+        let label = util::clip(f["label"].as_str().unwrap_or("").trim(), 120);
+        let choices: Vec<String> = f["choices"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).map(|c| util::clip(c.trim(), 80)).filter(|c| !c.is_empty()).take(8).collect();
+        let kind = match f["kind"].as_str() {
+            Some("choice") if choices.len() > 1 => "choice",
+            Some("yes_no") => "yes_no",
+            Some("colour") => "colour",
+            _ => "text",
+        };
+        let place = f["show_if"]["field"].as_u64().map(|n| n as usize).filter(|n| *n < out.len());
+        let show_if = place.zip(f["show_if"]["is"].as_str().map(str::to_string));
+        out.push(Field { label, kind: kind.into(), choices: if kind == "choice" { choices } else { Vec::new() }, show_if });
+    }
+    if out.iter().any(|f| f.label.is_empty()) {
+        return Vec::new();
+    }
+    out
 }
 
 pub(crate) struct PendingQuestion {
@@ -256,15 +294,23 @@ fn line_tool(team: Weak<Team>, agent: String) -> impl Tool {
 }
 
 fn ask_tool(team: Weak<Team>, agent: String, agent_name: String) -> impl Tool {
+    let mut schema = json!({"type": "object", "properties": {
+        "question": {"type": "string"},
+        "choices": {"type": "array", "items": {"type": "string"}, "maxItems": 5}
+    }, "required": ["question"]});
+    if crate::build::id_ok(&agent) {
+        schema["properties"]["fields"] = json!({"type": "array", "maxItems": 6, "description": "several things at once, as one short form; `question` is then its heading", "items": {"type": "object", "properties": {
+            "label": {"type": "string"}, "kind": {"type": "string", "enum": ["text", "choice", "yes_no", "colour"]},
+            "choices": {"type": "array", "items": {"type": "string"}},
+            "show_if": {"type": "object", "properties": {"field": {"type": "integer", "description": "an earlier field, counted from 0"}, "is": {"type": "string"}}}
+        }, "required": ["label", "kind"]}});
+    }
     tool(
         "ask_person",
         "Ask the person you work for a question and wait for the answer: when a choice is theirs to make, or something you need \
          isn't anywhere you can look. Offer 2 to 5 short choices when the answer is one of a few; they can also write their own. \
          Don't ask what you can find out yourself, and don't ask permission for an action (making the call asks for you).",
-        json!({"type": "object", "properties": {
-            "question": {"type": "string"},
-            "choices": {"type": "array", "items": {"type": "string"}, "maxItems": 5}
-        }, "required": ["question"]}),
+        schema,
         Effect::Read,
         move |args: Value| {
             let (team, agent, agent_name) = (team.clone(), agent.clone(), agent_name.clone());
@@ -275,7 +321,8 @@ fn ask_tool(team: Weak<Team>, agent: String, agent_name: String) -> impl Tool {
                     return Err("Ask a question.".into());
                 }
                 let choices: Vec<String> = args["choices"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).map(|c| util::clip(c.trim(), 120)).filter(|c| !c.is_empty()).take(5).collect();
-                let q = Question { id: util::new_id("q"), agent: agent.clone(), agent_name: agent_name.clone(), question: util::clip(&question, 1000), choices, asked_at: util::now() };
+                let fields = if crate::build::id_ok(&agent) { fields_of(&args["fields"]) } else { Vec::new() };
+                let q = Question { fields, id: util::new_id("q"), agent: agent.clone(), agent_name: agent_name.clone(), question: util::clip(&question, 1000), choices, asked_at: util::now() };
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 team.questions.lock().unwrap().insert(q.id.clone(), PendingQuestion { question: q.clone(), answer: tx });
                 team.emit(TeamEvent::Question { question: q.clone() });

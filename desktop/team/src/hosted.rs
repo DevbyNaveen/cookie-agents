@@ -77,6 +77,10 @@ fn result_value(answer: &Value) -> Result<Value, String> {
 impl Team {
     /// Where hosted computers are reached, and the key, when this Cookie is signed in with Enkeon.
     pub(crate) fn hosted_computers(&self) -> Option<(String, String)> {
+        // On a host for many people: reached directly, as this team's person.
+        if self.owner.get().is_some() {
+            return Some((String::new(), String::new()));
+        }
         let p: crate::pair::Paired = util::read_json(&self.paths.root.join("enkeon.json"));
         let key = self.paired_key()?;
         (!p.gateway.is_empty() && !p.project.is_empty()).then(|| (format!("{}/v1/projects/{}/parallax", p.gateway.trim_end_matches('/'), p.project), key))
@@ -86,7 +90,13 @@ impl Team {
     pub async fn hosted_px(&self, tool: &str, args: &Value) -> Result<Value, String> {
         let (base, key) = self.hosted_computers().ok_or("Sign in with Enkeon (Settings → Enkeon) for a computer Enkeon hosts.")?;
         let msg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}});
-        let resp = http().post(format!("{base}/mcp")).bearer_auth(&key).json(&msg).send().await.map_err(|e| format!("Couldn't reach Enkeon: {}", e.without_url()))?;
+        let resp = match self.owner.get() {
+            Some(owner) => {
+                let hours = self.owner_hours.load(std::sync::atomic::Ordering::Relaxed);
+                crate::buildhost::signed(http(), owner, hours, "POST", "/mcp", serde_json::to_vec(&msg).map_err(|e| e.to_string())?).await?
+            }
+            None => http().post(format!("{base}/mcp")).bearer_auth(&key).json(&msg).send().await.map_err(|e| format!("Couldn't reach Enkeon: {}", e.without_url()))?,
+        };
         let status = resp.status();
         let v: Value = resp.json().await.unwrap_or(Value::Null);
         match status.as_u16() {
@@ -99,6 +109,10 @@ impl Team {
     /// This month's hours on Enkeon's computers.
     pub async fn hosted_usage(&self) -> Result<Value, String> {
         let (base, key) = self.hosted_computers().ok_or("Not signed in with Enkeon.")?;
+        if let Some(owner) = self.owner.get() {
+            let hours = self.owner_hours.load(std::sync::atomic::Ordering::Relaxed);
+            return crate::buildhost::signed(http(), owner, hours, "GET", "/usage", Vec::new()).await?.json().await.map_err(|e| e.to_string());
+        }
         let resp = http().get(format!("{base}/usage")).bearer_auth(&key).timeout(Duration::from_secs(20)).send().await.map_err(|e| format!("Couldn't reach Enkeon: {}", e.without_url()))?;
         let status = resp.status();
         let v: Value = resp.json().await.unwrap_or(Value::Null);

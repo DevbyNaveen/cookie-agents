@@ -92,6 +92,20 @@ fn link_name(owner: &str, name: &str) -> String {
     if owner == "*" { name.to_string() } else { format!("{owner}-{name}") }
 }
 
+/// What an owner on Enkeon's hosted computers may call: their own machines, nothing else.
+fn for_hosted(tool: &str) -> bool {
+    tool.starts_with("parallax_vault") && !matches!(tool, "parallax_vaults_sleep_all" | "parallax_vaults_awake")
+}
+
+/// Whether a call starts or publishes an app, however deep the step is (a race, a branch, what comes next).
+fn runs_an_app(v: &Value) -> bool {
+    match v {
+        Value::Object(m) => (m.get("engine").and_then(Value::as_str).is_some_and(|e| matches!(e, "app" | "hosting"))) || m.values().any(runs_an_app),
+        Value::Array(l) => l.iter().any(runs_an_app),
+        _ => false,
+    }
+}
+
 async fn mcp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Response {
     // Enkeon's gateway, for a hosted owner: signed, and held to the plan's hours.
     if let Some(caller) = gateway_caller(&app, &headers, "POST", "/mcp", &body) {
@@ -107,8 +121,21 @@ async fn mcp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Respons
         if msg["method"] == "tools/call" && !FREE_TOOLS.contains(&tool) && used_this_month(&app, &caller.owner) >= caller.hours * 3_600 {
             return rpc_error(StatusCode::PAYMENT_REQUIRED, msg.get("id"), format!("This month's {} computer-hours are used. More hours come with a bigger plan, or next month.", caller.hours));
         }
+        // Other people's code runs in machines of its own here, never in worlds: a world is a caged
+        // process on this host, right for one person's own computer.
+        if msg["method"] == "tools/call" && !for_hosted(tool) {
+            return rpc_error(StatusCode::FORBIDDEN, msg.get("id"), "On a hosted computer the work happens in your own machine: use the parallax_vault tools.".into());
+        }
+        let listing = msg["method"] == "tools/list";
         return match parallax::mcp::handle(&app.px, &msg, &caller.owner).await {
-            Some(a) => Json(a).into_response(),
+            Some(mut a) => {
+                if listing {
+                    if let Some(tools) = a.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
+                        tools.retain(|t| t["name"].as_str().is_some_and(for_hosted));
+                    }
+                }
+                Json(a).into_response()
+            }
             None => StatusCode::ACCEPTED.into_response(),
         };
     }
@@ -116,6 +143,11 @@ async fn mcp(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Respons
         return rpc_error(StatusCode::BAD_REQUEST, None, "Not JSON-RPC.".into());
     };
     let Some(owner) = who(&app, &headers) else { return denied() };
+    // An app runs as a process on this host with its network: the host's own person only, unless
+    // whoever runs the host says its accounts may.
+    if owner != "*" && std::env::var("PARALLAX_ACCOUNTS_RUN_APPS").as_deref() != Ok("1") && runs_an_app(&msg["params"]) {
+        return rpc_error(StatusCode::FORBIDDEN, msg.get("id"), "Apps don't run in worlds on this host. Run it in your own machine with the parallax_vault tools.".into());
+    }
     if owner != "*" && msg.pointer("/params/name").and_then(Value::as_str) == Some("parallax_open") {
         if let Some(acct) = headers.get("authorization").and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer ")).and_then(|t| app.billing.account_for(t)) {
             if let Err(e) = app.billing.may_run(&acct) {
@@ -206,9 +238,18 @@ fn answer(r: Result<Value, String>) -> Response {
 }
 
 /// Anything else: a preview or live address, routed by its Host name.
-async fn by_host(req: axum::extract::Request) -> Response {
+async fn by_host(State(app): State<App>, req: axum::extract::Request) -> Response {
     let host = req.headers().get("host").and_then(|h| h.to_str().ok()).unwrap_or("").to_string();
     let Some(route) = parallax::preview::route_of(&host) else { return (StatusCode::NOT_FOUND, "Parallax").into_response() };
+    // An app in someone's own machine, at its own address (`vault_apps`).
+    if let Some((label, live)) = parallax::vault_apps::route_of(&route) {
+        let may = app.clone();
+        // A person the gateway hasn't named since this host started has at least the smallest plan's hours.
+        return parallax::vault_apps::serve(&app.px.home, &label, live, req, move |owner| {
+            !parallax::cloud::gateway::valid_owner(owner) || used_this_month(&may, owner) < may.allowances.lock().unwrap().get(owner).copied().unwrap_or(5) * 3_600
+        })
+        .await;
+    }
     let method = req.method().to_string();
     let pq = req.uri().path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
     let headers: Vec<(String, String)> = req.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string())).collect();
@@ -235,6 +276,8 @@ async fn serve(px: Arc<Parallax>, port: u16) -> Result<(), String> {
         gateway_secret,
         allowances: Arc::default(),
     };
+    let again = px.home.clone();
+    tokio::spawn(async move { parallax::preview::restore(&again).await });
     // Every minute: idle worlds and vaults sleep; what is awake is metered.
     // Accounts are metered by world; Enkeon's hosted owners by computer (a
     // vault is the machine that costs; a world is files). An owner past the

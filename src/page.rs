@@ -765,6 +765,10 @@ impl Tool for Recorded {
     fn preview(&self, args: &Value) -> String {
         self.inner.preview(args)
     }
+
+    fn repeatable(&self, args: &Value) -> bool {
+        self.inner.repeatable(args)
+    }
 }
 
 /// How a local call reads on the board. The folder is the person's own

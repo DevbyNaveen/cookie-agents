@@ -120,11 +120,12 @@ pub(crate) fn side_of(key: &str) -> Option<&str> {
 }
 
 /// Tools whose changes stay inside a rewindable world of the agent's own (`Policy::contained`).
-const CONTAINED: [&str; 24] = [
-    "parallax_vault_open", "parallax_vault_resize", "parallax_vault_job_start", "parallax_vault_job_stop", crate::ceiling::INSTALL_TOOL,
+const CONTAINED: [&str; 28] = [
+    "parallax_vault_resize", "parallax_vault_job_start", "parallax_vault_job_stop", crate::ceiling::INSTALL_TOOL,
     "workers", "race",
     "parallax_open", "parallax_fork", "parallax_do", "parallax_undo", "parallax_branch", "parallax_script", "parallax_race",
     "parallax_rewind", "parallax_discard", "parallax_vault_run", "parallax_vault_launch", "parallax_vault_act", "parallax_vault_sleep",
+    "parallax_vault_write", "parallax_vault_edit", "parallax_vault_term", "parallax_vault_page", "parallax_vault_app",
     "parallax_vault_discard", "parallax_vaults_sleep_all", "workspace_change", "workspace_undo",
 ];
 
@@ -344,6 +345,11 @@ impl Team {
             base.push_str("\n\n");
             base.push_str(&crate::guide::map());
         }
+        // Building software: how it works, when it may (`coder`).
+        if rec.grants.code && rec.grants.worlds && !matches!(trigger, Trigger::Contact { .. } | Trigger::Room { .. } | Trigger::Peer { .. }) {
+            base.push_str("\n\n");
+            base.push_str(crate::coder::RULES.trim());
+        }
         // What it can see of the person's files beyond its folder (Settings → Your files).
         let outside = matches!(trigger, Trigger::Contact { .. } | Trigger::Room { .. } | Trigger::Peer { .. });
         if rec.grants.files && !outside {
@@ -447,6 +453,20 @@ impl Team {
         }
         if let Some(p) = price {
             agent = agent.prices(p);
+        }
+        // What it built is checked before it says it is done (`coder`): its real jobs, not tests or rehearsals.
+        if crate::build::id_ok(&rec.id) {
+            agent = agent.early_summaries();
+        }
+        if rec.grants.code && rec.grants.worlds && mode == Mode::Ask && !probation {
+            // A model of another make when the person has one set up: two rarely share a blind spot.
+            let set_up: Vec<String> = settings.backup_models.values().cloned().chain(self.agents().await.into_iter().map(|a| a.model)).collect();
+            let other = crate::failover::other_family(&rec.model, &set_up).filter(|m| Agent::new(m).is_ok());
+            let judged_by = other.clone().unwrap_or_else(|| rec.model.clone());
+            let judge_price = settings.price_of(&judged_by).map(|p| Price { input: p.input, output: p.output, cache_read: p.cache_read, cache_write: p.cache_write });
+            if let Some(j) = crate::coder::judge(&judged_by, judge_price) {
+                agent = agent.done_judge(j.gate(Arc::new(crate::coder::ProjectChecks { team: Arc::downgrade(self), agent: rec.id.clone(), since: util::now() })));
+            }
         }
         // Its model out of reach: a backup answers instead of the job failing (`failover`).
         let backups: Vec<String> = crate::failover::backups(&rec.model, settings.backup_models.get(&rec.id).map(String::as_str), &crate::failover::Routes::here())
@@ -621,6 +641,7 @@ impl Team {
         // The same job picked up again after Cookie closed: its receipts, its place, its words.
         let side = self.runs.lock().unwrap().contains_key(&side_key(&rec.id, &job_id));
         let resume = if side { None } else { self.resumes.lock().unwrap().remove(&rec.id) };
+        let resumes = resume.as_ref().map_or(0, |r| r.resumes);
         self.emit(TeamEvent::JobStarted { job: job_id.clone(), agent: rec.id.clone(), trigger: trigger.clone(), input: util::clip(&text, 2000), resumed: resume.is_some() });
         let log = Arc::new(Mutex::new(Vec::new()));
         let tools_used = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -636,7 +657,7 @@ impl Team {
         // A job beside the main one isn't marked for pick-up after a restart: what woke it (its
         // goal, its watcher, the queue) wakes it again.
         if !side {
-            self.mark_running(&rec.id, &job_id, &text, &trigger, started_at, built.ledger_scope.as_deref());
+            self.mark_running(&rec.id, &job_id, &text, &trigger, started_at, built.ledger_scope.as_deref(), resumes);
         }
         // Tests and shadows don't touch the agent's real conversation.
         // Beside the main job it works in a conversation of its own, so the two never interleave.
@@ -703,6 +724,19 @@ impl Team {
                     team.emit(TeamEvent::Steered { job: jid.clone(), agent: aid.clone(), text })
                 }
                 Event::Closing { .. } => mk.lock().unwrap().1 = true,
+                Event::Unchecked { reason } => {
+                    let did = format!("Couldn't check the work: {reason}");
+                    team.emit(TeamEvent::Step { job: jid.clone(), agent: aid.clone(), id: "check-none".into(), name: "done_check".into(), doing: did.clone(), did, with: None, thread: None, sort: "check".into(), detail: None });
+                    team.emit(TeamEvent::StepDone { job: jid.clone(), agent: aid.clone(), id: "check-none".into(), ok: false });
+                }
+                // Its work was checked before it answered: said where it happened.
+                Event::Checked { complete, missing, round } => {
+                    let did = if complete { "Checked the work: done".to_string() } else { format!("Checked the work: {} still missing", missing.len()) };
+                    let detail = (!missing.is_empty()).then(|| util::clip(&missing.join("\n"), 1_000));
+                    let id = format!("check-{round}");
+                    team.emit(TeamEvent::Step { job: jid.clone(), agent: aid.clone(), id: id.clone(), name: "done_check".into(), doing: did.clone(), did, with: None, thread: None, sort: "check".into(), detail });
+                    team.emit(TeamEvent::StepDone { job: jid.clone(), agent: aid.clone(), id, ok: complete });
+                }
                 // Its model was out of reach and a backup took the turn: said where it happened, kept in the record.
                 Event::FellBack { from, to, reason } => {
                     let (from, to) = (crate::failover::short(&from), crate::failover::short(&to));
@@ -1174,10 +1208,13 @@ impl Team {
         self.paths.agent(agent).join("running.json")
     }
 
-    fn mark_running(&self, agent: &str, job: &str, text: &str, trigger: &Trigger, started_at: u64, scope: Option<&str>) {
+    fn mark_running(&self, agent: &str, job: &str, text: &str, trigger: &Trigger, started_at: u64, scope: Option<&str>, resumes: u64) {
         let mut marker = serde_json::json!({"job": job, "input": util::clip(text, 4000), "trigger": trigger, "started_at": started_at});
+        if resumes > 0 {
+            marker["resumes"] = serde_json::json!(resumes);
+        }
         if let Some(s) = scope {
-            // A picked-up job: its receipts are under the first one's scope, and a second cut-off ends it.
+            // A picked-up job: its receipts are under the first one's scope, and how often it was picked up is counted.
             marker["scope"] = serde_json::json!(s);
         }
         let _ = util::write_json(&self.running_path(agent), &marker);
@@ -1206,7 +1243,7 @@ impl Team {
             // Its receipts live under the scope it first ran with.
             let scope = m["scope"].as_str().map(str::to_string).unwrap_or_else(|| id.clone());
             let unknown = cookie_harness::durable::ActionLedger::open(self.paths.actions(&a.id), &format!("{}:{scope}", a.id)).and_then(|l| l.unknown()).unwrap_or_default();
-            let decision = resume_decision(&trigger, started_at, util::now(), m["scope"].is_string(), &unknown);
+            let decision = resume_decision(&trigger, started_at, util::now(), m["resumes"].as_u64().unwrap_or(m["scope"].is_string() as u64) >= RESUMES_MOST, &unknown);
             let mut job = Job {
                 id: id.clone(),
                 agent: a.id.clone(),
@@ -1221,7 +1258,8 @@ impl Team {
             match decision {
                 Resume::Continue => {
                     job.error = Some(format!("{INTERRUPTED}; it picked up again where it stopped."));
-                    let new_id = self.resume_job(&a, &job, &scope).await;
+                    let resumes = m["resumes"].as_u64().unwrap_or(m["scope"].is_string() as u64) + 1;
+                    let new_id = self.resume_job(&a, &job, &scope, resumes).await;
                     job.resumed_as = new_id.clone().ok();
                     if let Err(e) = new_id {
                         job.error = Some(format!("{INTERRUPTED}, and it couldn't pick up again ({e}). What it finished is in its record."));
@@ -1246,9 +1284,9 @@ impl Team {
     }
 
     /// Start the same job again, a moment after Cookie is up (so an open window sees it start).
-    async fn resume_job(self: &Arc<Self>, a: &AgentRecord, job: &Job, scope: &str) -> Result<String, String> {
+    async fn resume_job(self: &Arc<Self>, a: &AgentRecord, job: &Job, scope: &str, resumes: u64) -> Result<String, String> {
         tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-        self.resumes.lock().unwrap().insert(a.id.clone(), Resumed { of_job: job.id.clone(), scope: scope.to_string() });
+        self.resumes.lock().unwrap().insert(a.id.clone(), Resumed { of_job: job.id.clone(), scope: scope.to_string(), resumes });
         let started = self.spawn_job(&a.id, job.input.clone(), Vec::new(), job.trigger.clone(), None).await;
         if started.is_err() {
             self.resumes.lock().unwrap().remove(&a.id);
@@ -1293,13 +1331,15 @@ const INTERRUPTED: &str = "Cookie closed while this job was running";
 const RESUME_NOTE: &str = "Cookie closed while you were working on the request above, and has now started again. Continue from where \
 you stopped: your earlier steps and their results are above. Don't repeat a step that already finished; an action that changes \
 something (a send, a write, a payment) is never run twice, and one whose outcome is unknown is refused. If you can't tell whether \
-something went through, say so and ask rather than guess.";
+something went through, say so and ask rather than guess. Commands in your own computer are different: look at what is there now \
+(files, git, what is running) before you run one again, and never repeat one that reaches outside it without knowing the first didn't.";
 
 /// A job picked up again: the job it continues and the receipt scope it keeps.
 #[derive(Debug, Clone)]
 pub(crate) struct Resumed {
     pub(crate) of_job: String,
     pub(crate) scope: String,
+    pub(crate) resumes: u64,
 }
 
 /// How a cut-off job ends at restart.
@@ -1311,7 +1351,7 @@ pub(crate) enum Resume {
     Stop(&'static str),
 }
 
-/// Picked up only when it is the person's own kind of job, recent, not a second cut-off, and
+/// Picked up only when it is the person's own kind of job, recent, not cut off again and again, and
 /// nothing that changes the world is half done; half done means the person decides.
 pub(crate) fn resume_decision(trigger: &Trigger, started_at: u64, now: u64, already_resumed: bool, unknown: &[String]) -> Resume {
     if !unknown.is_empty() {
@@ -1321,13 +1361,16 @@ pub(crate) fn resume_decision(trigger: &Trigger, started_at: u64, now: u64, alre
         return Resume::Stop("only your own jobs pick up again");
     }
     if already_resumed {
-        return Resume::Stop("it was cut off twice");
+        return Resume::Stop("it was cut off several times");
     }
     if now.saturating_sub(started_at) > RESUME_WITHIN {
         return Resume::Stop("it began more than half a day ago");
     }
     Resume::Continue
 }
+
+/// How often one job is picked up again.
+const RESUMES_MOST: u64 = 5;
 
 /// A job older than this when Cookie starts again is not picked up on its own.
 const RESUME_WITHIN: u64 = 12 * 3600;

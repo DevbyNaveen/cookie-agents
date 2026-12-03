@@ -131,6 +131,9 @@ impl Tool for Cached {
     fn preview(&self, args: &Value) -> String {
         self.inner.preview(args)
     }
+    fn repeatable(&self, args: &Value) -> bool {
+        self.inner.repeatable(args)
+    }
 }
 
 /// The agent's tools, with its cacheable reads wrapped.

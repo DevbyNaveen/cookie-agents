@@ -11,6 +11,8 @@ Keep every decision, open question, name, number, address and file path exactly 
 Say which facts came from the person and which came from tools, pages or files. \
 Keep every source tag (like [source s3]) and every web address next to the facts it backs, word for word, \
 so the answer can still cite them. Say what is done and what is still to do. \
+When software is being built, also say: which files were changed and how each now works, the commands that build, test and \
+start it, which checks passed or failed after the last change, what was tried and ruled out, and the last saved commit. \
 The tools still work after this summary: it replaces only what was already read. \
 Plain prose, no preamble.";
 
@@ -50,6 +52,11 @@ impl Compaction {
         self.summary_prompt.as_deref().unwrap_or(SUMMARY_PROMPT)
     }
 }
+
+/// How much of one message a summary is made from, and the least part of the request (one in this
+/// many) a summary must cover to be worth its call.
+const SOURCE_CHARS: usize = 12_000;
+const MIN_PROGRESS: u64 = 10;
 
 /// What one image counts for in the estimate. Real counts depend on the
 /// provider and the image's size; this only decides when to compact.
@@ -113,6 +120,34 @@ fn round_starts(messages: &[Message]) -> Vec<usize> {
     starts
 }
 
+/// The most a pinned request may hold; a longer one keeps its start and end.
+const PINNED_CHARS: usize = 12_000;
+
+/// Whether a message gives the job: the person's words, another agent's request, or a task handed
+/// to a sub-agent. Never a harness note, a tool's output, an attachment or a check's report.
+fn instructs(m: &Message) -> bool {
+    use crate::label::{Origin, Source};
+    m.role() == crate::message::Role::User
+        && m.summary_of().is_none()
+        && !m.content().iter().any(|c| matches!(c, Content::ToolResult { .. } | Content::Image { .. }))
+        && matches!(m.origin(), Origin::User | Origin::Model | Origin::Untrusted(Source::Agent(_)))
+}
+
+/// What a summary ending at `covers` must not swallow: the request the job is about and what the
+/// person added to it while it worked, word for word.
+fn pinned(messages: &[Message], covers: usize) -> Vec<Message> {
+    let steer = |m: &Message| m.text().starts_with(crate::agent::STEER_OPENING);
+    let Some(at) = (0..messages.len()).rev().find(|&i| instructs(&messages[i]) && !steer(&messages[i])) else {
+        // Nothing marked as a request: the turn the summary ends in, as it began.
+        let starts = turn_starts(messages);
+        return (!starts.contains(&covers)).then(|| starts.iter().rev().find(|&&s| s < covers)).flatten().map(|&s| vec![messages[s].clone()]).unwrap_or_default();
+    };
+    (at..covers.min(messages.len()))
+        .filter(|&i| i == at || (instructs(&messages[i]) && steer(&messages[i])))
+        .map(|i| messages[i].with_ends(PINNED_CHARS))
+        .collect()
+}
+
 /// What to send: the latest summary and the turns after it, with tool output
 /// from older turns cleared. A summary that ends inside the current turn
 /// keeps that turn's instruction in view before it: the job is never
@@ -122,11 +157,8 @@ pub fn context_view(messages: &[Message], policy: &Compaction) -> Vec<Message> {
         Some(at) => {
             let covers = messages[at].summary_of().unwrap_or(0).min(at);
             // The summary ends inside a turn (not at one's start): that turn's instruction.
-            let starts = turn_starts(messages);
-            let asked = (!starts.contains(&covers)).then(|| starts.iter().rev().find(|&&s| s < covers).copied()).flatten();
-            asked
-                .filter(|_| policy.within_turn)
-                .map(|start| messages[start].clone())
+            let pinned: Vec<Message> = if policy.within_turn { pinned(messages, covers) } else { Vec::new() };
+            pinned
                 .into_iter()
                 .chain(std::iter::once(messages[at].clone()))
                 .chain(messages[covers..].iter().filter(|m| m.summary_of().is_none()).cloned())
@@ -149,7 +181,32 @@ pub fn context_view(messages: &[Message], policy: &Compaction) -> Vec<Message> {
         let turn = starts.iter().filter(|start| **start <= index).count();
         message.clear_tool_outputs(turn);
     }
+    fewer_pictures(&mut view);
     view
+}
+
+/// Pictures a request carries at most, and how many are left when it carries more. In one step,
+/// so the part sent before stays the same for a while.
+const PICTURES: (usize, usize) = (24, 12);
+const PICTURE_BYTES: (usize, usize) = (18_000_000, 10_000_000);
+
+/// Leave out the oldest pictures once there are too many: a long job looks at its app many times.
+fn fewer_pictures(view: &mut [Message]) {
+    let sizes: Vec<usize> = view.iter().flat_map(|m| m.content()).filter_map(|c| match c { Content::Image { data, .. } => Some(data.len()), _ => None }).collect();
+    if sizes.len() <= PICTURES.0 && sizes.iter().sum::<usize>() <= PICTURE_BYTES.0 {
+        return;
+    }
+    let (mut left, mut bytes) = (sizes.len(), sizes.iter().sum::<usize>());
+    for m in view.iter_mut() {
+        m.without_pictures(&mut |size| {
+            let drop = left > PICTURES.1 || bytes > PICTURE_BYTES.1;
+            if drop {
+                left -= 1;
+                bytes -= size;
+            }
+            drop
+        });
+    }
 }
 
 /// Where a summary can end: the start of the oldest turn kept word for word.
@@ -185,65 +242,132 @@ impl crate::agent::Agent {
         budget: &crate::budget::Budget,
         cancel: &tokio_util::sync::CancellationToken,
         on_event: &mut (dyn FnMut(crate::agent::Event) + Send),
+        early: &mut Option<Early>,
     ) -> crate::error::Result<()> {
-        use crate::{
-            agent::Event,
-            error::Error,
-            label::{Origin, Source},
-            provider::{ModelRequest, StopReason},
-        };
+        use crate::{agent::Event, error::Error};
         let tokens_before = estimate_request_tokens(system, tools, &context_view(session.messages(), policy));
-        if !force && tokens_before <= policy.summarize_above_tokens {
+        // Never more than three quarters of what the model itself can hold.
+        let limit = policy.summarize_above_tokens.min(crate::provider::window_of(&self.model) / 4 * 3);
+        let due = force || tokens_before > limit;
+        if !due {
+            // Getting close: written ahead, so nobody waits for it.
+            if self.early_summaries && early.is_none() && tokens_before > limit / 10 * 8 && meter.begin_call(budget).is_ok() {
+                if let Some(plan) = plan(session.messages(), policy, tokens_before, false) {
+                    let (provider, model, prompt) = (self.provider.clone(), self.model.clone(), policy.prompt().to_string());
+                    let whole = plan.whole.clone();
+                    *early = Some(Early { plan, task: tokio::spawn(async move { write_summary(provider.as_ref(), &model, &prompt, &whole, SOURCE_CHARS).await }) });
+                }
+            }
             return Ok(());
         }
         let messages = session.messages();
         let already = messages.iter().rev().find_map(Message::summary_of).unwrap_or(0);
-        let starts = if policy.within_turn { round_starts(messages) } else { turn_starts(messages) };
-        let Some(boundary) = boundary_in(&starts, policy.keep_recent_turns).filter(|b| *b > already) else {
-            // Over the limit with nothing older than the kept turns: say so.
-            return Err(Error::Provider(format!(
-                "the request is about {tokens_before} tokens but there are no turns older than the {} kept to summarise",
-                policy.keep_recent_turns.max(1)
-            )));
+        // The one written ahead, when it still covers something new. A session only grows, so what it
+        // was written from is still there.
+        let ahead = match early.take().filter(|e| e.plan.boundary > already) {
+            Some(mut e) => {
+                let done = tokio::select! {
+                    done = &mut e.task => done.ok(),
+                    _ = cancel.cancelled() => return Err(Error::Cancelled),
+                };
+                done.and_then(Result::ok).map(|w| (e.plan.boundary, e.plan.origin.clone(), w))
+            }
+            None => None,
         };
-        let previous = messages.iter().rev().find(|m| m.summary_of().is_some()).cloned();
-        // Written out as plain text: a request that declares no tools may not
-        // carry tool blocks (Bedrock rejects it).
-        let mut source: Vec<Message> = previous
-            .iter()
-            .chain(messages[already..boundary].iter().filter(|m| m.summary_of().is_none()))
-            .filter_map(Message::as_plain_text)
-            .collect();
-        let origin = if source.iter().any(|m| m.origin().is_untrusted()) { Origin::Untrusted(Source::Context) } else { Origin::Model };
-        source.push(Message::user("Write the summary now."));
-
-        meter.begin_call(budget)?;
-        let request = ModelRequest { model: &self.model, system: policy.prompt(), messages: &source, tools: Vec::new(), ..Default::default() };
-        let span = crate::telemetry::chat_span(&self.model, self.provider_name.as_deref());
-        let reply = tokio::select! {
-            reply = tracing::Instrument::instrument(self.provider.complete(request), span.clone()) => reply,
-            _ = cancel.cancelled() => {
-                span.record("error.type", "Cancelled");
-                return Err(Error::Cancelled);
+        let (boundary, origin, (text, usage)) = match ahead {
+            Some(a) => a,
+            None => {
+                let starts = if policy.within_turn { round_starts(messages) } else { turn_starts(messages) };
+                if boundary_in(&starts, policy.keep_recent_turns).filter(|b| *b > already).is_none() {
+                    // Over the limit with nothing older than the kept turns: say so.
+                    return Err(Error::Provider(format!(
+                        "the request is about {tokens_before} tokens but there are no turns older than the {} kept to summarise",
+                        policy.keep_recent_turns.max(1)
+                    )));
+                }
+                let Some(plan) = plan(messages, policy, tokens_before, force) else { return Ok(()) };
+                // Each long output keeps its start and end; if even that doesn't fit, less of each, twice more.
+                let mut keep = SOURCE_CHARS;
+                let written = loop {
+                    meter.begin_call(budget)?;
+                    let written = tokio::select! {
+                        written = write_summary(self.provider.as_ref(), &self.model, policy.prompt(), &plan.whole, keep) => written,
+                        _ = cancel.cancelled() => return Err(Error::Cancelled),
+                    };
+                    match written {
+                        Err(Error::ContextFull) if keep > SOURCE_CHARS / 16 => keep /= 4,
+                        other => break other?,
+                    }
+                };
+                (plan.boundary, plan.origin, written)
             }
         };
-        crate::telemetry::record_chat(&span, &reply);
-        let reply = reply?;
-        meter.charge(&reply.usage, self.price.as_ref());
-        on_event(Event::Usage(reply.usage.clone()));
-        // A cut-off summary would silently drop what it failed to cover.
-        if reply.stop == StopReason::MaxTokens {
-            return Err(Error::MaxTokens);
-        }
-        let text = Message::assistant(reply.content).text();
-        if text.trim().is_empty() {
-            return Err(Error::Provider("the summary came back empty".into()));
-        }
+        meter.charge(&usage, self.price.as_ref());
+        on_event(Event::Usage(usage));
         session.append(Message::summary(text, boundary, origin)).await?;
         let tokens_after = estimate_request_tokens(system, tools, &context_view(session.messages(), policy));
         on_event(Event::Compacted { covered: boundary, tokens_before, tokens_after });
         Ok(())
     }
+}
+
+/// What a summary would be made from.
+struct Plan {
+    boundary: usize,
+    whole: Vec<Message>,
+    origin: crate::label::Origin,
+}
+
+/// A summary being written before it is needed. Dropped, it stops.
+pub(crate) struct Early {
+    plan: Plan,
+    task: tokio::task::JoinHandle<crate::error::Result<(String, crate::provider::Usage)>>,
+}
+
+impl Drop for Early {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// What to summarise now; nothing when it would cover too little to be worth its call.
+fn plan(messages: &[Message], policy: &Compaction, tokens_before: u64, force: bool) -> Option<Plan> {
+    use crate::label::{Origin, Source};
+    let already = messages.iter().rev().find_map(Message::summary_of).unwrap_or(0);
+    let starts = if policy.within_turn { round_starts(messages) } else { turn_starts(messages) };
+    let boundary = boundary_in(&starts, policy.keep_recent_turns).filter(|b| *b > already)?;
+    let previous = messages.iter().rev().find(|m| m.summary_of().is_some());
+    // Written out as plain text: a request that declares no tools may not
+    // carry tool blocks (Bedrock rejects it).
+    let whole: Vec<Message> = previous.into_iter().chain(messages[already..boundary].iter().filter(|m| m.summary_of().is_none())).filter_map(Message::as_plain_text).collect();
+    // A summary that covers almost nothing costs a call and is due again at once.
+    let covered = estimate_tokens(&whole).saturating_sub(previous.map_or(0, |p| estimate_tokens(std::slice::from_ref(p))));
+    if !force && covered < tokens_before / MIN_PROGRESS {
+        return None;
+    }
+    let origin = if whole.iter().any(|m| m.origin().is_untrusted()) { Origin::Untrusted(Source::Context) } else { Origin::Model };
+    Some(Plan { boundary, whole, origin })
+}
+
+async fn write_summary(provider: &dyn crate::provider::Provider, model: &str, prompt: &str, whole: &[Message], keep: usize) -> crate::error::Result<(String, crate::provider::Usage)> {
+    use crate::{error::Error, provider::{ModelRequest, StopReason}};
+    let mut source: Vec<Message> = whole.iter().map(|m| m.with_ends(keep)).collect();
+    source.push(Message::user("Write the summary now."));
+    let request = ModelRequest { model, system: prompt, messages: &source, tools: Vec::new(), ..Default::default() };
+    let span = crate::telemetry::chat_span(model, None);
+    let reply = tracing::Instrument::instrument(provider.complete(request), span.clone()).await;
+    crate::telemetry::record_chat(&span, &reply);
+    let reply = reply?;
+    // A cut-off summary would silently drop what it failed to cover.
+    if reply.stop == StopReason::MaxTokens {
+        return Err(Error::MaxTokens);
+    }
+    let usage = reply.usage.clone();
+    let text = Message::assistant(reply.content).text();
+    if text.trim().is_empty() {
+        return Err(Error::Provider("the summary came back empty".into()));
+    }
+    Ok((text, usage))
 }
 
 #[cfg(test)]

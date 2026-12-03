@@ -105,6 +105,12 @@ impl AnthropicProvider {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn at(mut self, base: &str) -> Self {
+        self.base_url = base.into();
+        self
+    }
+
     /// Output token limit per model call (default 4096).
     pub fn max_tokens(mut self, max_tokens: u32) -> Self {
         self.max_tokens = max_tokens;
@@ -253,6 +259,8 @@ pub fn request_body_with_ttl(request: &ModelRequest, max_tokens: u32, caching: b
         }
     }
     // Thinking spends output tokens: a low limit would cut most answers off.
+    // Room for a whole file in one reply; the oldest models can't hold more than the default.
+    let max_tokens = if max_tokens == 4096 && !request.model.contains("claude-3") { 16_384 } else { max_tokens };
     let max_tokens = if request.reasoning.is_some() { max_tokens.max(REASONING_MAX_TOKENS) } else { max_tokens };
     let mut body = json!({"model": request.model, "max_tokens": max_tokens, "messages": messages});
     if let Some(effort) = request.reasoning {

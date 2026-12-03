@@ -37,8 +37,10 @@ url = "2"
 # Team files (`teamfile`): TOML front matter. Already in the build through Tauri.
 toml = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process", "signal", "net"] }
+# One router asked directly (`buildhost`); already in the build through axum.
+tower = { version = "0.5", default-features = false, features = ["util"] }
 tokio-util = "0.7"
-tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-stream = { version = "0.1", features = ["sync", "time"] }
 tracing = "0.1"
 # Mail to Cookie (`mail`): read the message, check DKIM on the raw bytes, send replies.
 # PDFs given to an agent: their text and page count (`attach`). Already in the build through Parallax.

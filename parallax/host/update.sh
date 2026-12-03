@@ -93,8 +93,8 @@ if [ ! -f "$IMG" ] || [ "${REBUILD_IMAGE:-0}" = 1 ]; then
   cp /etc/resolv.conf /mnt/vroot/etc/resolv.conf
   # Certificates first: Mozilla's repository is only reachable over https.
   chroot /mnt/vroot /bin/sh -c 'export DEBIAN_FRONTEND=noninteractive; mv /etc/apt/sources.list.d/mozilla.list /root/; apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates >/dev/null 2>&1; mv /root/mozilla.list /etc/apt/sources.list.d/'
-  chroot /mnt/vroot /bin/sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates xvfb at-spi2-core libatk-adaptor dbus dbus-x11 zenity mousepad fonts-dejavu-core procps iproute2 iputils-ping curl firefox libreoffice-calc libreoffice-writer libreoffice-gtk3 >/dev/null 2>&1; echo apt $?' | sed 's/^/COOKIE chroot /'
-  say "in the image: $(chroot /mnt/vroot sh -c 'for c in firefox libreoffice mousepad zenity ip; do command -v $c >/dev/null && printf "%s " $c; done; firefox --version 2>&1 | head -1')"
+  chroot /mnt/vroot /bin/sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates xvfb at-spi2-core libatk-adaptor dbus dbus-x11 zenity mousepad fonts-dejavu-core procps iproute2 iputils-ping curl git nodejs npm sqlite3 python3 build-essential firefox libreoffice-calc libreoffice-writer libreoffice-gtk3 >/dev/null 2>&1; echo apt $?' | sed 's/^/COOKIE chroot /'
+  say "in the image: $(chroot /mnt/vroot sh -c 'for c in firefox libreoffice mousepad zenity ip git node npm sqlite3 python3 cc; do command -v $c >/dev/null && printf "%s " $c; done; firefox --version 2>&1 | head -1')"
   # Firefox starts working at once: no welcome tour, no telemetry, no default-browser question.
   mkdir -p /mnt/vroot/etc/firefox/policies
   cat > /mnt/vroot/etc/firefox/policies/policies.json <<'POL'

@@ -58,6 +58,10 @@ pub struct Agent {
     /// handing the job back, or in words that read like an AI's, is sent
     /// back once to do it (`Agent::finish_check`).
     pub(crate) finish_check: bool,
+    /// Summaries are written a little before they are needed (`Agent::early_summaries`).
+    pub(crate) early_summaries: bool,
+    /// Reads the work before a run that built something answers (`Agent::done_judge`).
+    pub(crate) done_judge: Option<crate::judge::DoneJudge>,
     /// Every action of a run, hashed, chained and signed (`trace`).
     pub(crate) trace: Option<crate::trace::Tracer>,
     /// A stronger model to hand the rest of the run to when two rounds of
@@ -119,6 +123,13 @@ pub enum Event {
     /// A limit was reached or the turn was asked to finish: the next call
     /// writes the answer from what was found (`Agent::close_with_answer`).
     Closing { reason: String },
+    /// The work was checked before the answer (`Agent::done_judge`): whether it
+    /// is done, what is missing, and which check this was.
+    Checked { complete: bool, missing: Vec<String>, round: usize },
+    /// A reply broke off and is being written again: what was streamed of it doesn't count.
+    Restarted { reason: String },
+    /// The work could not be checked (`reason`), so the answer went out unchecked.
+    Unchecked { reason: String },
     /// A reply cut off at the output limit is being continued.
     Continued { times: usize },
     /// The person's words, added while the run worked, reached the model.
@@ -133,6 +144,12 @@ pub enum Event {
 
 /// How many times a cut-off reply is continued before the run gives up.
 const CONTINUE_AT_MOST: usize = 8;
+
+/// How many replies that broke off part-way a run asks for again.
+const BROKEN_AT_MOST: usize = 3;
+
+/// How many blank replies a run asks again about before one stands.
+const EMPTY_AT_MOST: usize = 2;
 
 /// How many times a conversation the model said no longer fits is summarised
 /// and sent again before the run ends as `context_full`.
@@ -186,10 +203,13 @@ impl Steers {
     }
 }
 
+/// How a steer begins, so it is known from a new request (`compaction`).
+pub(crate) const STEER_OPENING: &str = "While you were working, I added this. Take it into account from here on:";
+
 /// How a person's steer reaches the model: their own words, marked as said
 /// while the run was working, so it knows to take them from here on.
 pub(crate) fn steer_message(text: &str) -> Message {
-    Message::user(format!("While you were working, I added this. Take it into account from here on:\n{text}"))
+    Message::user(format!("{STEER_OPENING}\n{text}"))
 }
 
 impl Agent {
@@ -291,6 +311,8 @@ impl Agent {
         let approver: Arc<dyn Approver> =
             self.approver.clone().or(start.inherited_approver).unwrap_or_else(|| Arc::new(DenyAll));
         session.repair().await?;
+        // Where this run's own messages begin: what the done check reads.
+        let began = session.messages().len();
         // Empty when a handoff continues the conversation as it stands.
         for input in inputs {
             session.append(input).await?;
@@ -337,6 +359,18 @@ impl Agent {
         let mut rounds = 0usize;
         // An answer that ended on an offer was sent back once already.
         let mut sent_back = false;
+        // A tool the done check follows was used since the last check, and checks made.
+        let mut built = false;
+        let mut judged = 0usize;
+        // What the last check found, and whether one has passed.
+        let mut found: Vec<String> = Vec::new();
+        let mut passed = false;
+        // Replies that broke off half-way and were asked for again.
+        let mut broken = 0usize;
+        // Blank replies so far (`EMPTY_AT_MOST`).
+        let mut empty_replies = 0usize;
+        // A summary being written before it is needed.
+        let mut early: Option<crate::compaction::Early> = None;
         // What the model is sent; set by the first `context_full` when the
         // agent has no compaction of its own.
         let mut compaction = self.compaction.clone();
@@ -381,7 +415,7 @@ impl Agent {
                 Some(policy) => {
                     // A failed summary must not block the session: report it and
                     // send the full view (cancellation still stops the run).
-                    match self.compact(session, policy, false, &system, &specs, meter, &budget, cancel, on_event).await {
+                    match self.compact(session, policy, false, &system, &specs, meter, &budget, cancel, on_event, &mut early).await {
                         Ok(()) => {}
                         Err(Error::Cancelled) => return Err(Error::Cancelled),
                         Err(error) => on_event(Event::CompactionFailed { reason: error.to_string() }),
@@ -404,11 +438,19 @@ impl Agent {
             };
             let request = ModelRequest { model: &call_model, system: &system, messages: &view, tools: specs.clone(), reasoning: self.reasoning, output_schema: self.output_schema.as_ref(), prefix_ttl: self.prefix_ttl };
             let mut fell_back: Vec<(String, String)> = Vec::new();
+            // The routine model's steps aren't shown until its reply is taken.
+            let mut held: Vec<(String, String)> = Vec::new();
+            let mut began_reply = false;
             let mut forward = |event: ProviderEvent| {
+                began_reply |= matches!(event, ProviderEvent::TextDelta(_) | ProviderEvent::ToolCallStarted { .. });
                 on_event(match event {
                     // The routine model's words aren't streamed: if it answers, the main model answers instead.
                     ProviderEvent::TextDelta(_) if on_routine => return,
                     ProviderEvent::TextDelta(text) => Event::TextDelta(text),
+                    ProviderEvent::ToolCallStarted { id, name } if on_routine => {
+                        held.push((id, name));
+                        return;
+                    }
                     ProviderEvent::ToolCallStarted { id, name } => {
                         open.push(id.clone());
                         Event::ToolCallStarted { id, name }
@@ -446,6 +488,17 @@ impl Agent {
                     .await?;
                     continue;
                 }
+                // It broke off part-way. Nothing of it ran and nothing was kept, so asking again
+                // repeats nothing. (Before a reply begins, the provider has retried already.)
+                Err(error) if began_reply && error.may_fall_back() && broken < BROKEN_AT_MOST => {
+                    broken += 1;
+                    on_event(Event::Restarted { reason: error.to_string() });
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(1 << broken)) => {}
+                        _ = cancel.cancelled() => return Err(Error::Cancelled),
+                    }
+                    continue;
+                }
                 // The conversation no longer fits: summarise the older rounds
                 // (keeping fewer word for word each time) and send the same
                 // turn again. Nothing of this call was kept, so nothing repeats.
@@ -456,7 +509,7 @@ impl Agent {
                         keep_recent_turns: base.keep_recent_turns.max(1).saturating_sub(compacted_when_full - 1).max(1),
                         ..base.clone()
                     };
-                    match self.compact(session, &forced, true, &system, &specs, meter, &budget, cancel, on_event).await {
+                    match self.compact(session, &forced, true, &system, &specs, meter, &budget, cancel, on_event, &mut early).await {
                         Ok(()) => {}
                         Err(Error::Cancelled) => return Err(Error::Cancelled),
                         // Nothing left to summarise, or the summary failed: the
@@ -517,12 +570,71 @@ impl Agent {
             }
 
             // The answer is the main model's to give: the routine model's reply with no step in it is set aside.
-            if on_routine && !response.content.iter().any(|c| matches!(c, Content::ToolCall { .. })) {
+            // So is a step that changes anything: the routine model only looks things up.
+            let only_reads = |content: &[Content]| {
+                let mut any = false;
+                content.iter().all(|c| match c {
+                    Content::ToolCall { name, args, .. } => {
+                        any = true;
+                        tools.iter().find(|t| t.spec().name == *name).is_some_and(|t| {
+                            !t.spec().delegates && crate::tool::judged_spec(t.as_ref(), args).effect == crate::tool::Effect::Read
+                        })
+                    }
+                    _ => true,
+                }) && any
+            };
+            if on_routine && !only_reads(&response.content) {
                 routine_off = true;
                 continue;
             }
             routine_off = false;
-            let reply = Message::assistant(response.content);
+            for (id, name) in held {
+                open.push(id.clone());
+                on_event(Event::ToolCallStarted { id, name });
+            }
+            // Nothing at all: no words, no step. Asked again as it is, then once more with a nudge;
+            // a blank reply is never a finished job.
+            if response.stop != StopReason::PauseTurn
+                && said.is_empty()
+                && empty_replies < EMPTY_AT_MOST
+                && response.content.iter().all(|c| match c {
+                    Content::Text { text } => text.trim().is_empty(),
+                    Content::ToolCall { .. } => false,
+                    _ => true,
+                })
+            {
+                empty_replies += 1;
+                if empty_replies == EMPTY_AT_MOST {
+                    session
+                        .append(Message::harness_note("[Your last reply was empty.] Carry on with the job: make the next call, or write your answer."))
+                        .await?;
+                }
+                continue;
+            }
+            // Small certain repairs first (`repair`): a list sent as text, a name in the wrong case.
+            // Everything after this, the policy too, sees the repaired call.
+            let mended = |name: &str, args: &serde_json::Value| {
+                    let name = crate::repair::name(name, tools.iter().map(|t| t.spec().name.as_str())).unwrap_or(name);
+                    let args = match tools.iter().find(|t| t.spec().name == name) {
+                        Some(t) if args.get(crate::provider::MALFORMED_ARGS).is_none() => crate::repair::args(&t.spec().schema, args),
+                        _ => args.clone(),
+                    };
+                    (name.to_string(), args)
+            };
+            // Kept as repaired, so the record and the checks read what really ran.
+            let reply = Message::assistant(
+                response
+                    .content
+                    .into_iter()
+                    .map(|c| match c {
+                        Content::ToolCall { id, name, args } => {
+                            let (name, args) = mended(&name, &args);
+                            Content::ToolCall { id, name, args }
+                        }
+                        other => other,
+                    })
+                    .collect(),
+            );
             let calls: Vec<(String, String, serde_json::Value)> = reply.tool_calls().map(|(id, name, args)| (id.into(), name.into(), args.clone())).collect();
             let answer = reply.text();
             session.append(reply).await?;
@@ -557,6 +669,39 @@ impl Agent {
                         _ => said.push(answer),
                     }
                     let answer = said.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+                    // It built something: is it really done? What is not shown
+                    // to work goes back, and the next answer replaces this one.
+                    if let Some(judge) = self.done_judge.as_ref().filter(|_| start.depth == 0 && built && !passed) {
+                        // After the last send-back its repair is still tried, and what came of it said;
+                        // it isn't sent back again.
+                        let last = judged >= judge.rounds;
+                        let missing = self.judge_done(judge, session, began, &answer, meter, &budget, cancel, on_event, judged + 1, last).await?;
+                        // The same things missing again: another round would find them again.
+                        let same = missing.as_ref().is_some_and(|m| *m == found);
+                        passed = missing.is_none();
+                        if let Some(missing) = missing.filter(|_| !last && !same) {
+                            found = missing.clone();
+                            judged += 1;
+                            // Sent back twice: a stronger model takes the rest, as after failing steps.
+                            if judged >= 2 && !escalated {
+                                if let Some((model, provider)) = &self.escalate {
+                                    on_event(Event::FellBack { from: asking.0.clone(), to: model.clone(), reason: "its work was sent back twice: a stronger model takes over".into() });
+                                    asking = (model.clone(), provider.clone());
+                                    escalated = true;
+                                }
+                            }
+                            said = Vec::new();
+                            cut = false;
+                            session.append(Message::harness_note(crate::judge::back_note(judged, judge.rounds))).await?;
+                            let report = Message::untrusted(
+                                format!("What the check found missing:\n{}", missing.iter().map(|m| format!("- {m}")).collect::<Vec<_>>().join("\n")),
+                                Source::Tool("done_check".into()),
+                            );
+                            provenance.observe(&report);
+                            session.append(report).await?;
+                            continue;
+                        }
+                    }
                     // Ended by offering the work instead of doing it, or
                     // reads like an AI wrote it: sent back once, and the
                     // reply it writes replaces this one.
@@ -672,6 +817,13 @@ impl Agent {
             }
             match stop {
                 Stop::Cancelled => return Err(Error::Cancelled),
+                // Going in circles: what was found so far becomes the answer, when the run may close with one.
+                Stop::Loop(name) if self.close_with_answer && closing.is_none() => {
+                    let why = format!("`{name}` kept giving the same result");
+                    session.append(Message::harness_note(close_note(&why))).await?;
+                    on_event(Event::Closing { reason: why.clone() });
+                    closing = Some(why);
+                }
                 Stop::Loop(name) => return Err(Error::Loop(name)),
                 Stop::Declined => return Err(Error::Declined),
                 // Asked to finish: closing makes the next call the answer.
@@ -679,10 +831,88 @@ impl Agent {
                 Stop::No => {}
             }
             rounds += 1;
+            built |= self.done_judge.as_ref().is_some_and(|j| calls.iter().any(|(_, name, _)| j.wants(name)));
             let handed = context.handoff.lock().expect("handoff lock").take();
             if let Some((name, to)) = handed {
                 return Ok(Turn::HandOff(name, to));
             }
+        }
+    }
+}
+
+impl Agent {
+    /// One done check. `Some(missing)` sends the run back; `None` lets the
+    /// answer out: it is done, or the judge could not be asked (no budget, out
+    /// of reach, no readable verdict, no words of the person's to judge against).
+    #[allow(clippy::too_many_arguments)]
+    async fn judge_done(
+        &self,
+        judge: &crate::judge::DoneJudge,
+        session: &Session,
+        began: usize,
+        answer: &str,
+        meter: &mut Meter,
+        budget: &Budget,
+        cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(Event) + Send),
+        round: usize,
+        last: bool,
+    ) -> Result<Option<Vec<String>>> {
+        let run = session.messages().get(began..).unwrap_or_default();
+        // What can be tried is tried first: a build or a test that fails needs no opinion.
+        if let Some(gate) = &judge.gate {
+            let failing = tokio::select! {
+                tried = gate.check(run) => {
+                    if let Some(why) = tried.unable {
+                        on_event(Event::Unchecked { reason: why });
+                    }
+                    tried.failing
+                }
+                _ = cancel.cancelled() => return Err(Error::Cancelled),
+            };
+            if !failing.is_empty() {
+                on_event(Event::Checked { complete: false, missing: failing.clone(), round });
+                return Ok(Some(failing));
+            }
+        }
+        let unchecked = |on_event: &mut (dyn FnMut(Event) + Send), reason: &str| {
+            on_event(Event::Unchecked { reason: reason.to_string() });
+            Ok(None)
+        };
+        if last {
+            return unchecked(on_event, "it was sent back as often as allowed, so its last repair had no second look");
+        }
+        let Some(asked) = crate::judge::asked(session.messages(), began) else {
+            return unchecked(on_event, "there were no words of the person's to check it against");
+        };
+        if meter.begin_call(budget).is_err() {
+            return unchecked(on_event, "the job's budget is spent");
+        }
+        let messages = [Message::user(crate::judge::question(&asked, &crate::judge::transcript(run), answer))];
+        let request = ModelRequest { model: &judge.model, system: crate::judge::JUDGE_PROMPT, messages: &messages, ..Default::default() };
+        let response = tokio::select! {
+            response = judge.provider.complete(request) => response,
+            _ = cancel.cancelled() => return Err(Error::Cancelled),
+        };
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::warn!(%error, "the done check could not be made; the answer goes out unchecked");
+                return unchecked(on_event, "the checking model could not be reached");
+            }
+        };
+        meter.charge(&response.usage, judge.price.as_ref());
+        on_event(Event::Usage(response.usage.clone()));
+        match crate::judge::verdict(&Message::assistant(response.content).text()) {
+            Some(crate::judge::Verdict::Missing(missing)) => {
+                on_event(Event::Checked { complete: false, missing: missing.clone(), round });
+                Ok(Some(missing))
+            }
+            Some(crate::judge::Verdict::Complete) => {
+                on_event(Event::Checked { complete: true, missing: Vec::new(), round });
+                Ok(None)
+            }
+            None => unchecked(on_event, "the checking model gave no clear verdict"),
         }
     }
 }
