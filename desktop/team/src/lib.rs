@@ -52,8 +52,10 @@ pub mod hand;
 pub mod jobqueue;
 pub mod remote;
 pub mod evals;
+pub mod automations;
 pub mod build;
 pub mod buildhost;
+pub mod connections;
 pub mod eventlog;
 pub mod events;
 pub mod evolve;
@@ -312,6 +314,7 @@ impl Team {
         self.load_pairing();
         // Apps people build here (`build`).
         self.watch_apps();
+        self.watch_automations();
         routines::spawn_scheduler(self.clone());
         // Goals that wake themselves, and promises that come due (`goals`).
         goals::spawn(self.clone());

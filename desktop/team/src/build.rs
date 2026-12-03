@@ -36,6 +36,7 @@ const VERSIONS: &str = "/var/cookie-versions/app.git";
 const APPS_MOST: usize = 50;
 const MESSAGE_CHARS: usize = 8_000;
 const STEPS_SHOWN: usize = 60;
+pub(crate) const APP_GONE: &str = "That app isn't here.";
 
 const JOB: &str = "Build the app this person describes, in the folder /root/apps/app of your vault called `app` (open it with network: true). \
 Use React with Vite and TypeScript, Tailwind and shadcn/ui for the screens, and a small Node server with SQLite under $DATA_DIR when it keeps data, unless they ask for something else. \
@@ -61,6 +62,9 @@ struct Message {
     steps: Vec<Step>,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<u64>,
+    /// Sent by an automation, not typed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auto: bool,
     /// The job it belongs to, until that job has ended and is written here.
     #[serde(skip_serializing_if = "String::is_empty")]
     job: String,
@@ -336,11 +340,31 @@ impl Team {
         a.updated_at = now;
         self.save_app(a)
     }
+
+    /// An automation's turn: its task as a message. `None` while Cookie is busy on the app or waits for the person.
+    pub(crate) async fn build_scheduled(self: &Arc<Self>, id: &str, task: &str) -> Option<Result<(), String>> {
+        self.settle_app(id).await;
+        let l = lock(id);
+        let _one = l.lock().await;
+        let Some(mut a) = self.app_file(id) else { return Some(Err(APP_GONE.into())) };
+        let waits = self.pending_approvals().iter().any(|p| p.agent == id) || self.questions().iter().any(|q| q.agent == id);
+        if waits || a.messages.iter().any(|m| !m.job.is_empty()) || self.busy().iter().any(|(x, _)| x == id) {
+            return None;
+        }
+        let before = a.messages.len();
+        if let Err(e) = self.build_send(&mut a, task, None).await {
+            return Some(Err(e));
+        }
+        for m in &mut a.messages[before..] {
+            m.auto = m.from == "you";
+        }
+        Some(self.save_app(&a))
+    }
 }
 
 /* ---------- routes ---------- */
 
-struct Refused(StatusCode, String);
+pub(crate) struct Refused(StatusCode, String);
 
 impl From<String> for Refused {
     fn from(e: String) -> Self {
@@ -354,10 +378,10 @@ impl IntoResponse for Refused {
     }
 }
 
-type Answer = Result<Json<Value>, Refused>;
+pub(crate) type Answer = Result<Json<Value>, Refused>;
 
 fn gone() -> Refused {
-    Refused(StatusCode::NOT_FOUND, "That app isn't here.".into())
+    Refused(StatusCode::NOT_FOUND, APP_GONE.into())
 }
 
 fn busy_now() -> Refused {
@@ -378,6 +402,12 @@ pub fn router(team: Arc<Team>) -> Router {
         .route("/apps/{id}/files", get(files))
         .route("/apps/{id}/file", get(file))
         .route("/apps/{id}/secrets", get(secrets).post(set_secret).delete(forget_secret))
+        .route("/automations", get(crate::automations::list).post(crate::automations::add))
+        .route("/automations/{id}", axum::routing::patch(crate::automations::set).delete(crate::automations::remove))
+        .route("/automations/{id}/run", post(crate::automations::run))
+        .route("/connections", get(crate::connections::list).post(crate::connections::add))
+        .route("/connections/{id}", axum::routing::patch(crate::connections::set).delete(crate::connections::remove))
+        .route("/connections/{id}/check", post(crate::connections::check))
         .route("/events", get(events))
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
         .with_state(team)
@@ -514,6 +544,7 @@ async fn remove(State(team): State<Arc<Team>>, Path(id): Path<String>) -> Answer
     for n in team.build_secrets(&id) {
         let _ = team.forget_build_secret(&id, &n);
     }
+    team.forget_automations(&id);
     team.fire(&id, false).await?;
     Ok(Json(json!({"removed": true})))
 }

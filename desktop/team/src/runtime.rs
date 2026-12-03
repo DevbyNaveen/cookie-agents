@@ -377,6 +377,10 @@ impl Team {
         if rec.grants.apps && !outside && !crate::bench::is_probe(&rec.id) {
             all_tools.extend(self.mcp_tools().await);
         }
+        // Enkeon Build's connectors, for the agents that make apps there (`connections`).
+        if crate::build::id_ok(&rec.id) && !outside {
+            all_tools.extend(self.connection_tools().await);
+        }
         // Helpers to send out side by side are made of these same tools (see the end).
         let helpers_may = crate::helpers::allowed(rec, trigger, probation) && mode == Mode::Ask && !crate::bench::is_probe(&rec.id);
         let for_helpers = if helpers_may { all_tools.clone() } else { Vec::new() };
