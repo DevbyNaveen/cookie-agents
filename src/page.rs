@@ -1013,6 +1013,7 @@ fn team_name(root: &Path) -> String {
     root.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Your folder".into())
 }
 
+#[allow(clippy::result_large_err)] // the error is the answer to send
 async fn body_json(req: Request<Incoming>) -> Result<Value, Response<Body>> {
     let bytes = Limited::new(req.into_body(), BODY_LIMIT)
         .collect()
