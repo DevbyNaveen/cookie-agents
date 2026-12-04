@@ -345,6 +345,9 @@ impl Team {
             if let Err(e) = self.save_app(&a) {
                 tracing::warn!("app {id} couldn't be saved: {e}");
             }
+            if a.current.is_some() {
+                self.picture_soon(id);
+            }
         }
     }
 
@@ -402,8 +405,43 @@ impl Team {
             "seq": seq, "messages": messages, "asks": asks,
             "plan": if busy || pending { json!(self.todos(&a.id)) } else { json!([]) },
             "versions": a.versions.iter().map(|v| json!({"n": v.n, "at": v.at, "note": v.note})).collect::<Vec<_>>(),
-            "current": a.current, "live": a.live, "live_url": a.live_url,
+            "picture": self.pictured(&a.id), "current": a.current, "live": a.live, "live_url": a.live_url,
         })
+    }
+
+    fn picture_path(&self, id: &str) -> std::path::PathBuf {
+        self.paths.agent(id).join("picture.jpg")
+    }
+
+    /// When its picture was taken, in seconds; `None` without one.
+    fn pictured(&self, id: &str) -> Option<u64> {
+        std::fs::metadata(self.picture_path(id)).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+    }
+
+    /// A picture of the app as it runs now, for its card. Only its own person sees it.
+    async fn take_picture(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        use base64::Engine;
+        let about = self.vault_call(id, "parallax_vault_app", json!({"name": VAULT, "app": "app", "do": "link"})).await?;
+        let port = about["port"].as_u64().ok_or("It isn't running.")?;
+        let seen = self.vault_call(id, "parallax_vault_page", json!({"name": VAULT, "url": format!("http://127.0.0.1:{port}/"), "shot_in_text": true})).await?;
+        let shot = seen["shot"].as_str().filter(|_| seen["ok"] == true).ok_or("The page didn't open.")?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(shot).map_err(|e| e.to_string())?;
+        if bytes.len() > 2_000_000 || !bytes.starts_with(&[0xff, 0xd8]) {
+            return Err("That isn't a picture.".into());
+        }
+        let (to, new) = (self.picture_path(id), self.paths.agent(id).join("picture.new"));
+        std::fs::write(&new, bytes).and_then(|_| std::fs::rename(&new, &to)).map_err(|e| e.to_string())?;
+        self.emit(TeamEvent::Workspace { agent: id.to_string() });
+        Ok(())
+    }
+
+    fn picture_soon(self: &Arc<Self>, id: &str) {
+        let (team, id) = (self.clone(), id.to_string());
+        tokio::spawn(async move {
+            if let Err(e) = team.take_picture(&id).await {
+                tracing::info!("app {id}: no picture: {e}");
+            }
+        });
     }
 
     async fn build_send(self: &Arc<Self>, a: &mut AppFile, text: &str, about: Option<&About>) -> Result<(), String> {
@@ -503,6 +541,7 @@ pub fn router(team: Arc<Team>) -> Router {
         .route("/apps/{id}/stop", post(stop))
         .route("/apps/{id}/restore", post(restore))
         .route("/apps/{id}/preview", get(preview))
+        .route("/apps/{id}/picture", get(picture))
         .route("/apps/{id}/publish", post(publish))
         .route("/apps/{id}/answer", post(answer))
         .route("/apps/{id}/files", get(files))
@@ -656,12 +695,22 @@ async fn remove(State(team): State<Arc<Team>>, Path(id): Path<String>) -> Answer
 }
 
 /// The app's private address, fresh; nothing when it has not run yet.
+async fn picture(State(team): State<Arc<Team>>, Path(id): Path<String>) -> Result<Response, Refused> {
+    team.app_file(&id).ok_or_else(gone)?;
+    let bytes = std::fs::read(team.picture_path(&id)).map_err(|_| gone())?;
+    Ok(([("content-type", "image/jpeg"), ("cache-control", "no-store"), ("x-content-type-options", "nosniff")], bytes).into_response())
+}
+
 async fn preview(State(team): State<Arc<Team>>, Path(id): Path<String>) -> Answer {
     team.app_file(&id).ok_or_else(gone)?;
     let url = match team.vault_call(&id, "parallax_vault_app", json!({"name": VAULT, "app": "app", "do": "link"})).await {
         Ok(v) => v["link"].as_str().map(str::to_string),
         Err(_) => None,
     };
+    // Built before pictures were taken, or it didn't run then.
+    if url.is_some() && team.pictured(&id).is_none() && !team.busy().iter().any(|(x, _)| *x == id) {
+        team.picture_soon(&id);
+    }
     Ok(Json(json!({"url": url})))
 }
 
