@@ -520,6 +520,12 @@ pub fn sign(credentials: &Credentials, region: &str, url: &str, body: &[u8], tim
     Ok(instructions.headers().map(|(name, value)| (name.to_string(), value.to_string())).collect())
 }
 
+/// How often a call refused for going too fast is made again (`COOKIE_THROTTLED_ATTEMPTS`): a host whose
+/// account has a low limit waits its turn rather than end a person's job.
+fn throttled_attempts() -> u32 {
+    std::env::var("COOKIE_THROTTLED_ATTEMPTS").ok().and_then(|v| v.trim().parse().ok()).filter(|n| (1..=60).contains(n)).unwrap_or(THROTTLED_ATTEMPTS)
+}
+
 impl BedrockProvider {
     /// Sends one signed request, retrying throttling, server errors and
     /// dropped connections; a successful response is returned unread.
@@ -560,7 +566,7 @@ impl BedrockProvider {
             }
             was_throttled = throttled(Some(status.as_u16()), &text);
             if was_throttled {
-                limit = THROTTLED_ATTEMPTS;
+                limit = throttled_attempts();
             }
             last_error = format!("HTTP {status}: {}", text.chars().take(300).collect::<String>());
         }

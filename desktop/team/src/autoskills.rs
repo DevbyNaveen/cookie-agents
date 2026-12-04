@@ -1057,6 +1057,10 @@ impl Team {
 
     /// Each tick: the shelf once a day, then at most one agent's skill work, one at a time.
     pub(crate) async fn skills_tick(self: &Arc<Self>) {
+        // A Build host's models are for people's apps.
+        if crate::build::host_model().is_some() {
+            return;
+        }
         if BUSY.swap(true, Ordering::SeqCst) {
             return;
         }

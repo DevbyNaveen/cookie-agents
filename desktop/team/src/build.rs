@@ -45,6 +45,7 @@ const JOB: &str = "Build the app this person describes, in the folder /root/apps
 Use React with Vite and TypeScript, Tailwind and shadcn/ui for the screens, and a small Node server (Node 22) with SQLite (node:sqlite, built in) under $DATA_DIR when it keeps data, unless they ask for something else. \
 Run it with parallax_vault_app as the app called `app`, use every part of it yourself, and fix what is wrong before you say it is done. \
 If they haven't said what to make (a greeting, a question), answer them and ask what they would like, with two or three examples: build nothing and start no computer until they say. \
+They see the running app beside the chat: never give them its private link. \
 They may know nothing about code: write to them in plain, short words, and never ask them something you can decide well yourself. \
 When you have project_recall, look there first, and keep what they decide with project_remember.";
 
@@ -106,6 +107,18 @@ fn lock(id: &str) -> Arc<tokio::sync::Mutex<()>> {
 
 pub(crate) fn id_ok(id: &str) -> bool {
     id.len() == 18 && id.starts_with("b-") && id[2..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// Why a job ended, for someone who knows nothing of providers.
+fn why_not(error: Option<&str>) -> String {
+    let e = error.unwrap_or("");
+    if e.contains("429") || e.contains("Too Many Requests") || e.contains("throttl") {
+        return "Cookie is very busy right now, so it had to stop. Your work so far is kept. Send a message in a few minutes to carry on.".into();
+    }
+    if e.is_empty() || e.starts_with("provider:") || e.contains("HTTP ") {
+        return "Something went wrong on our side, so Cookie had to stop. Your work so far is kept. Send a message to carry on.".into();
+    }
+    e.to_string()
 }
 
 /// The model a Build host was told to use.
@@ -259,7 +272,7 @@ impl Team {
             m.text = match job.status {
                 JobStatus::Done => job.answer.clone(),
                 JobStatus::Stopped => "Stopped. What was changed before then is still there; you can go back to any version.".into(),
-                _ => job.error.clone().unwrap_or_else(|| "This didn’t finish. Send a message to try again.".into()),
+                _ => why_not(job.error.as_deref()),
             };
             m.at = util::now() * 1_000;
             m.version = version;
@@ -724,6 +737,14 @@ mod tests {
         assert_eq!(name_of("build me a"), "Untitled app");
         assert_eq!(name_of("hey"), "Untitled app");
         assert_eq!(name_of("Hi, build me a quiz"), "Quiz");
+    }
+
+    #[test]
+    fn a_failure_is_said_in_plain_words() {
+        for e in [Some("provider: bedrock gave up after 7 attempts: HTTP 429 Too Many Requests"), Some("provider: HTTP 400: x"), None] {
+            let w = why_not(e);
+            assert!(!w.contains("HTTP") && !w.contains("provider"), "{w}");
+        }
     }
 
     #[test]
