@@ -471,8 +471,9 @@ impl Team {
         if rec.grants.code && rec.grants.worlds && mode == Mode::Ask && !probation {
             // A model of another make when the person has one set up: two rarely share a blind spot.
             let set_up: Vec<String> = settings.backup_models.values().cloned().chain(self.agents().await.into_iter().map(|a| a.model)).collect();
-            let other = crate::failover::other_family(&rec.model, &set_up).filter(|m| Agent::new(m).is_ok());
-            let judged_by = other.clone().unwrap_or_else(|| rec.model.clone());
+            let other = crate::failover::other_family(&rec.model, &set_up).filter(|m| crate::build::host_model().is_none() && Agent::new(m).is_ok());
+            let by_default = if crate::build::id_ok(&rec.id) { crate::build::code_model() } else { None };
+            let judged_by = other.clone().or(by_default).unwrap_or_else(|| rec.model.clone());
             let judge_price = settings.price_of(&judged_by).map(|p| Price { input: p.input, output: p.output, cache_read: p.cache_read, cache_write: p.cache_write });
             if let Some(j) = crate::coder::judge(&judged_by, judge_price) {
                 agent = agent.done_judge(j.gate(Arc::new(crate::coder::ProjectChecks { team: Arc::downgrade(self), agent: rec.id.clone(), since: util::now() })));

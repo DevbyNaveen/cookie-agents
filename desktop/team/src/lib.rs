@@ -245,6 +245,8 @@ pub struct Team {
     /// On a host for many people: whose team this is, and their plan's computer-hours (`buildhost`).
     pub(crate) owner: std::sync::OnceLock<String>,
     pub(crate) owner_hours: std::sync::atomic::AtomicU64,
+    /// What this person's plan includes for Build this month, in US cents; 0 when the host wasn't told.
+    pub(crate) owner_cents: std::sync::atomic::AtomicU64,
     events: broadcast::Sender<TeamEvent>,
     /// The same events, numbered and kept (`eventlog`).
     pub(crate) log: eventlog::EventLog,
@@ -301,6 +303,7 @@ impl Team {
             me: Default::default(),
             owner: Default::default(),
             owner_hours: Default::default(),
+            owner_cents: Default::default(),
             events,
             log,
         }))

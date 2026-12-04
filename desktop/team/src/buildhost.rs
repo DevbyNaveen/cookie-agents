@@ -45,10 +45,20 @@ impl Host {
         let _ = team.owner.set(owner.to_string());
         team.owner_hours.store(hours, std::sync::atomic::Ordering::Relaxed);
         let _ = std::fs::write(self.dir.join(owner).join("hours"), hours.to_string());
+        let cents = std::fs::read_to_string(self.dir.join(owner).join("cents")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+        team.owner_cents.store(cents, std::sync::atomic::Ordering::Relaxed);
         team.start();
         teams.insert(owner.to_string(), team.clone());
         Ok(team)
     }
+}
+
+/// The cents in an allowance, when it was signed for this owner.
+fn allowed(secret: &str, owner: &str, text: &str) -> Option<u64> {
+    let (cents, sig) = text.split_once('.')?;
+    let cents: u64 = cents.parse().ok()?;
+    let right = parallax::cloud::gateway::sign(secret, 0, owner, cents, "ALLOW", "/build", b"");
+    (right.len() == sig.len() && right.bytes().zip(sig.bytes()).fold(0, |n, (a, b)| n | (a ^ b)) == 0).then_some(cents)
 }
 
 async fn serve_one(State(host): State<Host>, req: Request) -> Response {
@@ -69,6 +79,11 @@ async fn serve_one(State(host): State<Host>, req: Request) -> Response {
         Ok(t) => t,
         Err(e) => return refused(StatusCode::SERVICE_UNAVAILABLE, &e),
     };
+    // What their plan includes, as the gateway signed it for this person.
+    if let Some(cents) = header("x-enkeon-allow").and_then(|a| allowed(&host.secret, &caller.owner, &a)) {
+        team.owner_cents.store(cents, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::write(host.dir.join(&caller.owner).join("cents"), cents.to_string());
+    }
     if let Some(m) = header("x-enkeon-memory") {
         team.keep_memory_proof(&m);
     }

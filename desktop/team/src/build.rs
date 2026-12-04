@@ -331,7 +331,10 @@ impl Team {
         if text.is_empty() || text.chars().count() > MESSAGE_CHARS {
             return Err(format!("A message is 1 to {MESSAGE_CHARS} characters."));
         }
-        if let Some(cap) = std::env::var("COOKIE_BUILD_MONTH_DOLLARS").ok().and_then(|v| v.parse::<f64>().ok()) {
+        // The plan's own allowance, and never more than the host allows anyone.
+        let host = std::env::var("COOKIE_BUILD_MONTH_DOLLARS").ok().and_then(|v| v.parse::<f64>().ok());
+        let plan = Some(self.owner_cents.load(std::sync::atomic::Ordering::Relaxed)).filter(|c| *c > 0).map(|c| c as f64 / 100.0);
+        if let Some(cap) = plan.into_iter().chain(host).reduce(f64::min) {
             if self.build_spent().await as f64 >= cap * 1_000_000.0 {
                 return Err("This month's building allowance is used. It starts again next month, or with a bigger plan.".into());
             }

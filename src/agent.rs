@@ -151,6 +151,9 @@ const CONTINUE_AT_MOST: usize = 8;
 /// How many replies that broke off part-way a run asks for again.
 const BROKEN_AT_MOST: usize = 3;
 
+/// Results the main model reviews in a run, at most.
+const REVIEWS_AT_MOST: usize = 3;
+
 /// Rounds the main model keeps before its worker takes over: the plan and the first steps.
 const PLANNED_AFTER: usize = 3;
 
@@ -355,6 +358,8 @@ impl Agent {
         let mut gathering = false;
         // The job is planned and its last steps worked: the worker model's work.
         let mut working = false;
+        // Results the main model was given to review.
+        let mut reviewed = 0usize;
         // The routine model tried to answer: this call goes to the main model instead.
         let mut routine_off = false;
         let mut said: Vec<String> = Vec::new();
@@ -769,7 +774,12 @@ impl Agent {
                 && calls.iter().all(|(_, name, _)| tools.iter().any(|t| t.spec().name == *name && t.spec().effect == crate::tool::Effect::Read));
             working = rounds + 1 >= PLANNED_AFTER
                 && finished.iter().any(|(_, err)| !*err)
-                && self.worker.as_ref().is_some_and(|(_, _, review)| !calls.iter().any(|(_, name, _)| review.iter().any(|r| r == name)));
+                && self.worker.as_ref().is_some_and(|(_, _, review)| {
+                    // Each change of model pays for the whole conversation again: the main one looks a few times.
+                    let looks = reviewed < REVIEWS_AT_MOST && calls.iter().any(|(_, name, _)| review.iter().any(|r| r == name));
+                    reviewed += usize::from(looks);
+                    !looks
+                });
             // Two rounds in a row where every step failed: a stronger model takes the rest of the run.
             if !finished.is_empty() && finished.iter().all(|(_, err)| *err) {
                 failed_rounds += 1;
