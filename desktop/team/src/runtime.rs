@@ -477,10 +477,11 @@ impl Team {
             }
         }
         // Its model out of reach: a backup answers instead of the job failing (`failover`).
-        let backups: Vec<String> = crate::failover::backups(&rec.model, settings.backup_models.get(&rec.id).map(String::as_str), &crate::failover::Routes::here())
+        let named_only = crate::build::host_model().is_some();
+        let backups: Vec<String> = if named_only { Vec::new() } else { crate::failover::backups(&rec.model, settings.backup_models.get(&rec.id).map(String::as_str), &crate::failover::Routes::here())
             .into_iter()
             .filter(|m| Agent::new(m).is_ok())
-            .collect();
+            .collect() };
         if !backups.is_empty() {
             agent = agent.fallback_models(&backups).map_err(|e| e.to_string())?;
         }
@@ -488,7 +489,6 @@ impl Team {
         // begun by outside content only the twin (`tools::started_by_outside`).
         agent = agent.quarantine_reads(&["connector_actions"], crate::tools::started_by_outside(self, trigger));
         // Routine steps (reading after reading) on a cheaper model; it plans, changes and answers on its own.
-        let named_only = crate::build::host_model().is_some();
         let routine = match settings.routine_models.get(&rec.id).map(String::as_str) {
             Some("off") => None,
             Some(m) => Some(m.to_string()),
