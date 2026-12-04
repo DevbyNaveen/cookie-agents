@@ -36,6 +36,7 @@ const VERSIONS: &str = "/var/cookie-versions/app.git";
 const APPS_MOST: usize = 50;
 const MESSAGE_CHARS: usize = 8_000;
 const STEPS_SHOWN: usize = 60;
+const UNTITLED: &str = "Untitled app";
 /// What an app's own agent is never given: it could take the app and its data away for good.
 pub(crate) const NEVER: [&str; 2] = ["parallax_vault_discard", "parallax_discard"];
 pub(crate) const APP_GONE: &str = "That app isn't here.";
@@ -43,6 +44,7 @@ pub(crate) const APP_GONE: &str = "That app isn't here.";
 const JOB: &str = "Build the app this person describes, in the folder /root/apps/app of your vault called `app` (open it with network: true). \
 Use React with Vite and TypeScript, Tailwind and shadcn/ui for the screens, and a small Node server (Node 22) with SQLite (node:sqlite, built in) under $DATA_DIR when it keeps data, unless they ask for something else. \
 Run it with parallax_vault_app as the app called `app`, use every part of it yourself, and fix what is wrong before you say it is done. \
+If they haven't said what to make (a greeting, a question), answer them and ask what they would like, with two or three examples: build nothing and start no computer until they say. \
 They may know nothing about code: write to them in plain, short words, and never ask them something you can decide well yourself. \
 When you have project_recall, look there first, and keep what they decide with project_remember.";
 
@@ -118,7 +120,7 @@ pub(crate) fn code_model() -> Option<String> {
 
 /// "Build me a client portal where…" → "Client portal".
 fn name_of(prompt: &str) -> String {
-    const SKIP: [&str; 14] = ["please", "can", "you", "build", "make", "create", "design", "me", "us", "a", "an", "the", "my", "our"];
+    const SKIP: [&str; 20] = ["hey", "hy", "hi", "hello", "thanks", "there", "please", "can", "you", "build", "make", "create", "design", "me", "us", "a", "an", "the", "my", "our"];
     const STOP: [&str; 8] = ["where", "that", "which", "with", "so", "for", "to", "and"];
     let words: Vec<&str> = prompt
         .split_whitespace()
@@ -128,7 +130,7 @@ fn name_of(prompt: &str) -> String {
         .collect();
     let name: String = words.join(" ").split(['.', ',', ':', ';', '\n']).next().unwrap_or("").chars().take(40).collect();
     let mut c = name.trim().chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_else(|| "Untitled app".into())
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_else(|| UNTITLED.into())
 }
 
 impl Team {
@@ -357,6 +359,10 @@ impl Team {
             }
         }
         let job = self.start_job(&a.id, text.to_string(), about.map(About::attached).into_iter().collect(), Trigger::Chat).await?;
+        // Said hello first: the app takes its name from what they ask for.
+        if a.name == UNTITLED && a.versions.is_empty() {
+            a.name = name_of(text);
+        }
         a.messages.push(Message { id: util::new_id("m"), from: "you".into(), text: text.into(), at: now, ..Default::default() });
         a.messages.push(Message { id: util::new_id("m"), from: "cookie".into(), at: now, job, ..Default::default() });
         a.updated_at = now;
@@ -716,6 +722,8 @@ mod tests {
         assert_eq!(name_of("Build me a client portal where people see invoices"), "Client portal");
         assert_eq!(name_of("Please make a tracker."), "Tracker");
         assert_eq!(name_of("build me a"), "Untitled app");
+        assert_eq!(name_of("hey"), "Untitled app");
+        assert_eq!(name_of("Hi, build me a quiz"), "Quiz");
     }
 
     #[test]
