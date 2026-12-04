@@ -1,0 +1,22 @@
+ship-review skill for Cookie
+Copyright 2026 Enkeon
+Licensed under the Apache License, Version 2.0.
+
+All text in this skill is written fresh by Enkeon. Some ideas were adapted
+from the openly licensed works below. Facts and numbers (WCAG levels,
+Core Web Vitals targets, image sizes) are cited as facts.
+
+Ideas adapted from:
+
+- impeccable, Paul Bakaus (Apache-2.0)
+  https://github.com/pbakaus/impeccable
+  Ideas: pass/fail review from screenshots; P0-P3 priorities; edge cases.
+
+- frontend-design skill, Anthropic (Apache-2.0)
+  https://github.com/anthropics/skills
+  Idea: screenshot and critique before handing over.
+
+- Web Interface Guidelines, Vercel Labs (MIT)
+  https://github.com/vercel-labs/web-interface-guidelines
+  Ideas: form, focus, loading and URL-state checks.
+

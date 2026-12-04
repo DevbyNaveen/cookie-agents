@@ -1,0 +1,44 @@
+product-design skill for Cookie
+Copyright 2026 Enkeon
+Licensed under the Apache License, Version 2.0.
+
+All text in this skill is written fresh by Enkeon. Some ideas were adapted
+from the openly licensed works below. No text was copied from works that are
+not openly licensed; facts and numbers (contrast ratios, target sizes) are
+cited as facts.
+
+Ideas adapted from:
+
+- frontend-design skill, Anthropic (Apache-2.0)
+  https://github.com/anthropics/claude-code
+  https://github.com/anthropics/skills
+  Ideas: grounding a design in the subject's world; the list of common AI
+  looks; planning colours and type before code; reviewing the plan with
+  "would a similar prompt land here?"; one memorable element.
+
+- impeccable, Paul Bakaus (Apache-2.0)
+  https://github.com/pbakaus/impeccable
+  Ideas: screen kinds (Use / Sell / Read / Show here); the short question
+  round; colour plans (restrained, committed, full palette, drenched);
+  many of the tells and their fixes; theming the browser's leftovers.
+
+- Radix Colors (MIT)
+  https://github.com/radix-ui/colors
+  Idea: 12-step colour scales where each step has a role.
+
+- Anthropic cookbook, "Prompting for frontend aesthetics" (MIT)
+  https://github.com/anthropics/claude-cookbooks
+  Idea: models drift to the most common choice; push to specific choices.
+
+- Web Interface Guidelines, Vercel Labs (MIT)
+  https://github.com/vercel-labs/web-interface-guidelines
+  Ideas: form, focus, loading, touch and polish details in references/craft.md.
+
+- skills by Emil Kowalski (MIT)
+  https://github.com/emilkowalski/skills
+  Ideas: deciding motion by how often an action happens; easing curves,
+  durations and press feedback.
+
+- shadcn/ui (MIT)
+  https://github.com/shadcn-ui/ui
+  Facts: the theme variable names and how to add a colour in Tailwind v4.

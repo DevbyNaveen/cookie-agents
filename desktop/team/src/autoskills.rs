@@ -682,8 +682,13 @@ impl Team {
             .iter()
             .map(|s| Doc { key: s.name.clone(), name: s.name.clone(), description: s.description.clone(), body: std::fs::read_to_string(self.skill_dir(agent, &s.name, false).join("SKILL.md")).unwrap_or_default() })
             .collect();
-        let need = if shelf::terms(text).len() >= 8 { 2 } else { 1 };
-        let hits = shelf::rank(text, &docs, 2, need);
+        // An app's builder follows all of its skills on every task: the look, the build and the check are one job.
+        let hits: Vec<(String, f64)> = if crate::build::id_ok(agent) {
+            docs.iter().map(|d| (d.key.clone(), 1.0)).collect()
+        } else {
+            let need = if shelf::terms(text).len() >= 8 { 2 } else { 1 };
+            shelf::rank(text, &docs, 2, need)
+        };
         if hits.is_empty() {
             return None;
         }

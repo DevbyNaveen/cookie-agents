@@ -1,0 +1,29 @@
+full-product-build
+Copyright 2026 Enkeon. Licensed under the Apache License, Version 2.0.
+
+All text in this skill is original wording. Some ideas were adapted from the
+open-source works below, under their licences. No text was copied from them.
+
+- Vercel, "react-best-practices" agent skill (Apache-2.0). Ideas adapted:
+  avoiding barrel imports, dynamic imports for heavy routes, deferring
+  third-party code, parallel async work, computing values while rendering
+  instead of in effects, not defining components inside components.
+
+- Anthropic, "webapp-testing" agent skill, anthropics/skills (Apache-2.0).
+  Idea adapted: look at a running page first, then write the browser test
+  steps (in references/quality.md).
+
+- "security-reviewer" agent skill (MIT). Idea adapted: a fixed review flow
+  of scope, scan, review and report, with dependency audit and secret
+  scanning as automatic steps.
+
+Standards and public documentation are cited by name or requirement ID and
+were not copied. Readers should consult the originals:
+
+- OWASP Top 10:2025 and OWASP Cheat Sheet Series (OWASP Foundation).
+- OWASP Application Security Verification Standard 5.0.0 (CC BY-SA 4.0).
+  Only requirement IDs are cited; no requirement text is reproduced.
+- SQLite documentation (public domain).
+- Node.js documentation for node:sqlite.
+- Better Auth, Hono, Zod, Stripe and Playwright documentation.
+- W3C Web Content Accessibility Guidelines 2.2.

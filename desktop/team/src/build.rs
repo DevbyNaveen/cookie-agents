@@ -35,6 +35,13 @@ const FOLDER: &str = "/root/apps/app";
 const VERSIONS: &str = "/var/cookie-versions/app.git";
 const APPS_MOST: usize = 50;
 const MESSAGE_CHARS: usize = 8_000;
+/// The skills every app's builder holds: how it designs, how it builds, and how it checks before it says done.
+pub(crate) const SKILLS: [&str; 3] = ["product-design", "full-product-build", "ship-review"];
+/// Pictures one message may carry, and where they are kept in the app's computer.
+const PICTURES_MOST: usize = 6;
+const UPLOADS: &str = "/root/uploads";
+/// Bytes one picture may be once decoded (a file in the vault is at most 4 MB of base64).
+const PICTURE_BYTES: usize = 2_900_000;
 const STEPS_SHOWN: usize = 240;
 /// How much of one thought is kept.
 const THOUGHT_CHARS: usize = 4_000;
@@ -49,6 +56,7 @@ Run it with parallax_vault_app as the app called `app`, use every part of it you
 If they haven't said what to make (a greeting, a question), answer them and ask what they would like, with two or three examples: build nothing and start no computer until they say. \
 They see the running app beside the chat: never give them its private link. \
 They may know nothing about code: write to them in plain, short words, and never ask them something you can decide well yourself. \
+It must look made for them, never like a template: follow your product-design skill, reading their taste from their words and any pictures they sent, or asking two or three quick choices in a form when you can't tell. \
 When you have project_recall, look there first, and keep what they decide with project_remember.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -84,6 +92,9 @@ struct Message {
     /// The job it belongs to, until that job has ended and is written here.
     #[serde(skip_serializing_if = "String::is_empty")]
     job: String,
+    /// The pictures sent with it, by the name they were saved under in the app's computer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pictures: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -444,7 +455,7 @@ impl Team {
         });
     }
 
-    async fn build_send(self: &Arc<Self>, a: &mut AppFile, text: &str, about: Option<&About>) -> Result<(), String> {
+    async fn build_send(self: &Arc<Self>, a: &mut AppFile, text: &str, about: Option<&About>, pictures: &[Picture]) -> Result<(), String> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > MESSAGE_CHARS {
             return Err(format!("A message is 1 to {MESSAGE_CHARS} characters."));
@@ -457,13 +468,18 @@ impl Team {
                 return Err("This month's building allowance is used. It starts again next month, or with a bigger plan.".into());
             }
         }
+        self.give_skills(&a.id);
         let now = util::now() * 1_000;
         // While it works, words are added to the job it is on.
         if self.busy().iter().any(|(x, _)| *x == a.id) {
             if about.is_some() {
                 return Err("Wait until Cookie is done, or stop it, to point at part of the page.".into());
             }
+            if !pictures.is_empty() {
+                return Err("Wait until Cookie is done, or stop it, to add pictures.".into());
+            }
         }
+        let pictures = checked(pictures)?;
         if self.busy().iter().any(|(x, _)| *x == a.id) && self.steer(&a.id, text) {
             a.messages.push(Message { id: util::new_id("m"), from: "you".into(), text: text.into(), at: now, ..Default::default() });
             return self.save_app(a);
@@ -474,15 +490,39 @@ impl Team {
                 self.update(&a.id, crate::Patch { model: Some(m), ..Default::default() }).await?;
             }
         }
-        let job = self.start_job(&a.id, text.to_string(), about.map(About::attached).into_iter().collect(), Trigger::Chat).await?;
+        // Each picture is shown to Cookie, and kept in its computer so the app can use it too.
+        let mut attached: Vec<Attachment> = about.map(About::attached).into_iter().collect();
+        let mut kept = Vec::new();
+        for (name, p) in &pictures {
+            attached.push(Attachment { name: name.clone(), text: String::new(), media_type: Some(p.media_type.clone()), data: Some(p.data.clone()) });
+            self.vault_call(&a.id, "parallax_vault_open", json!({"name": VAULT, "network": true})).await?;
+            self.vault_call(&a.id, "parallax_vault_write", json!({"name": VAULT, "path": format!("{UPLOADS}/{name}.b64"), "content": p.data})).await?;
+            self.build_sh(&a.id, &format!("cd {UPLOADS} && base64 -d '{name}.b64' > '{name}' && rm -f '{name}.b64'")).await?;
+            kept.push(name.clone());
+        }
+        if !kept.is_empty() {
+            let list = kept.iter().map(|n| format!("{UPLOADS}/{n}")).collect::<Vec<_>>().join(", ");
+            attached.push(Attachment::text("where their pictures are", format!("The person sent these pictures with their message. They are saved in your computer at: {list}. Look at them; when they belong in the app (a logo, a photo, a screen to copy the style of), copy them into the project.")));
+        }
+        let job = self.start_job(&a.id, text.to_string(), attached, Trigger::Chat).await?;
         // Said hello first: the app takes its name from what they ask for.
         if a.name == UNTITLED && a.versions.is_empty() {
             a.name = name_of(text);
         }
-        a.messages.push(Message { id: util::new_id("m"), from: "you".into(), text: text.into(), at: now, ..Default::default() });
+        a.messages.push(Message { id: util::new_id("m"), from: "you".into(), text: text.into(), at: now, pictures: kept, ..Default::default() });
         a.messages.push(Message { id: util::new_id("m"), from: "cookie".into(), at: now, job, ..Default::default() });
         a.updated_at = now;
         self.save_app(a)
+    }
+
+    /// The builder's skills, given once: an app made before they existed gets them on its next message.
+    fn give_skills(&self, id: &str) {
+        let have: Vec<String> = self.skills(id).into_iter().map(|m| m.name).collect();
+        for s in SKILLS.iter().filter(|s| !have.iter().any(|h| h == *s)) {
+            if let Err(e) = self.install_skill(id, s) {
+                tracing::warn!("skill {s} for {id}: {e}");
+            }
+        }
     }
 
     /// An automation's turn: its task as a message. `None` while Cookie is busy on the app or waits for the person.
@@ -496,7 +536,7 @@ impl Team {
             return None;
         }
         let before = a.messages.len();
-        if let Err(e) = self.build_send(&mut a, task, None).await {
+        if let Err(e) = self.build_send(&mut a, task, None, &[]).await {
             return Some(Err(e));
         }
         for m in &mut a.messages[before..] {
@@ -581,6 +621,47 @@ struct Prompt {
     text: String,
     #[serde(default)]
     about: Option<About>,
+    #[serde(default)]
+    pictures: Vec<Picture>,
+}
+
+/// A picture sent with a message: its file name, its type and its bytes in base64.
+#[derive(Deserialize, Clone)]
+struct Picture {
+    #[serde(default)]
+    name: String,
+    media_type: String,
+    data: String,
+}
+
+/// The pictures, checked, each with a safe file name of its own.
+fn checked(pictures: &[Picture]) -> Result<Vec<(String, Picture)>, String> {
+    use base64::Engine as _;
+    if pictures.len() > PICTURES_MOST {
+        return Err(format!("Send at most {PICTURES_MOST} pictures at once."));
+    }
+    let mut out: Vec<(String, Picture)> = Vec::new();
+    for p in pictures {
+        if !crate::runtime::IMAGE_TYPES.contains(&p.media_type.as_str()) {
+            return Err("Pictures can be PNG, JPEG, GIF or WebP.".into());
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(p.data.trim()).map_err(|_| "A picture couldn't be read.".to_string())?;
+        if bytes.is_empty() || bytes.len() > PICTURE_BYTES {
+            return Err("A picture is too big. Use one under 3 MB.".into());
+        }
+        let ext = p.media_type.trim_start_matches("image/").replace("jpeg", "jpg");
+        let stem: String = p.name.rsplit_once('.').map_or(p.name.as_str(), |(s, _)| s).chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c.to_ascii_lowercase() } else { '-' }).collect();
+        let stem = stem.trim_matches('-').chars().take(40).collect::<String>();
+        let stem = if stem.is_empty() { "picture".to_string() } else { stem };
+        let mut name = format!("{stem}.{ext}");
+        let mut n = 2;
+        while out.iter().any(|(x, _)| *x == name) {
+            name = format!("{stem}-{n}.{ext}");
+            n += 1;
+        }
+        out.push((name, Picture { data: base64::engine::general_purpose::STANDARD.encode(&bytes), ..p.clone() }));
+    }
+    Ok(out)
 }
 
 /// A part of the page the person pointed at.
@@ -619,7 +700,7 @@ async fn create(State(team): State<Arc<Team>>, Json(p): Json<Prompt>) -> Answer 
         .await?;
     let now = util::now() * 1_000;
     let mut a = AppFile { id: hired.id.clone(), name: name_of(&p.text), created_at: now, updated_at: now, ..Default::default() };
-    if let Err(e) = team.build_send(&mut a, &p.text, None).await {
+    if let Err(e) = team.build_send(&mut a, &p.text, None, &p.pictures).await {
         let _ = team.fire(&hired.id, false).await;
         return Err(e.into());
     }
@@ -631,7 +712,7 @@ async fn message(State(team): State<Arc<Team>>, Path(id): Path<String>, Json(p):
     let l = lock(&id);
     let _one = l.lock().await;
     let mut a = team.app_file(&id).ok_or_else(gone)?;
-    team.build_send(&mut a, &p.text, p.about.as_ref()).await?;
+    team.build_send(&mut a, &p.text, p.about.as_ref(), &p.pictures).await?;
     Ok(Json(json!({"app": team.app_view(&a, team.log.last())})))
 }
 
@@ -878,6 +959,22 @@ mod tests {
         assert_eq!(all, [("think", "They want invoices.", "done"), ("say", "On it.", "done"), ("write", "Wrote App.tsx", "done")]);
         assert_eq!(text, "Done.");
         assert_eq!(story(&ev[..5], true).0.last().unwrap().state, "failed", "cut off");
+    }
+
+    #[test]
+    fn pictures_are_checked_and_named_safely() {
+        use base64::Engine as _;
+        let b64 = |n: usize| base64::engine::general_purpose::STANDARD.encode(vec![7u8; n]);
+        let pic = |name: &str, t: &str, n: usize| Picture { name: name.into(), media_type: t.into(), data: b64(n) };
+        let ok = checked(&[pic("My Logo!.PNG", "image/png", 10), pic("my logo.png", "image/png", 10), pic("", "image/jpeg", 10)]).unwrap();
+        assert_eq!(ok.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["my-logo.png", "my-logo-2.png", "picture.jpg"]);
+        assert!(checked(&[pic("a.tiff", "image/tiff", 10)]).is_err());
+        assert!(checked(&[pic("big.png", "image/png", PICTURE_BYTES + 1)]).is_err());
+        assert!(checked(&vec![pic("a.png", "image/png", 10); PICTURES_MOST + 1]).is_err());
+        assert!(checked(&[Picture { name: "x.png".into(), media_type: "image/png".into(), data: "not base64!".into() }]).is_err());
+        // A name can't reach outside the uploads folder or break the command it is used in.
+        let odd = checked(&[pic("../../etc/'x; rm -rf'.png", "image/png", 10)]).unwrap();
+        assert!(odd[0].0.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)), "{}", odd[0].0);
     }
 
     #[test]
