@@ -325,7 +325,7 @@ pub(crate) fn spawn(team: Arc<Team>) {
             }
             // Progress of a job from the phone: kept here, sent by the pacer above.
             on_progress(&live, &jobs, &team, &ev);
-            if matches!(ev, TeamEvent::Step { .. } | TeamEvent::StepDone { .. } | TeamEvent::Helper { .. } | TeamEvent::HelperStep { .. } | TeamEvent::HelperConflict { .. } | TeamEvent::Text { .. }) {
+            if matches!(ev, TeamEvent::Step { .. } | TeamEvent::StepDone { .. } | TeamEvent::Helper { .. } | TeamEvent::HelperStep { .. } | TeamEvent::HelperConflict { .. } | TeamEvent::Text { .. } | TeamEvent::Thinking { .. } | TeamEvent::TextReset { .. }) {
                 continue;
             }
             let s = team.settings().await;

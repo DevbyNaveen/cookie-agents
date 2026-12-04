@@ -101,6 +101,8 @@ pub(crate) struct Start {
 #[non_exhaustive]
 pub enum Event {
     TextDelta(String),
+    /// The model's thinking, as it shows it. Never part of the answer.
+    ThinkingDelta(String),
     ToolCallStarted { id: String, name: String },
     /// The call's arguments are complete and it is about to be checked and run:
     /// what a screen needs to say what it is doing ("Messaging Writer").
@@ -462,7 +464,8 @@ impl Agent {
                 began_reply |= matches!(event, ProviderEvent::TextDelta(_) | ProviderEvent::ToolCallStarted { .. });
                 on_event(match event {
                     // The routine model's words aren't streamed: if it answers, the main model answers instead.
-                    ProviderEvent::TextDelta(_) if on_helper => return,
+                    ProviderEvent::TextDelta(_) | ProviderEvent::ThinkingDelta(_) if on_helper => return,
+                    ProviderEvent::ThinkingDelta(text) => Event::ThinkingDelta(text),
                     ProviderEvent::TextDelta(text) => Event::TextDelta(text),
                     ProviderEvent::ToolCallStarted { id, name } if on_helper => {
                         held.push((id, name));

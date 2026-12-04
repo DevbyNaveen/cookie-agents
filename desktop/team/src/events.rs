@@ -38,6 +38,10 @@ pub enum TeamEvent {
     /// `resumed`: the same job picked up again after Cookie closed mid-way.
     JobStarted { job: String, agent: String, trigger: Trigger, input: String, resumed: bool },
     Text { job: String, agent: String, text: String },
+    /// What the model thinks, as it shows it (an app's agent only).
+    Thinking { job: String, agent: String, text: String },
+    /// Its reply broke off and is written again: the words since its last step don't count (an app's agent only).
+    TextReset { job: String, agent: String },
     Tool { job: String, agent: String, name: String },
     /// One step of a job, once its arguments are known: what it is doing and,
     /// when done, what it did, in plain words; `with`, the teammate it is talking to.
@@ -118,6 +122,8 @@ impl TeamEvent {
         match self {
             TeamEvent::JobStarted { agent, .. }
             | TeamEvent::Text { agent, .. }
+            | TeamEvent::Thinking { agent, .. }
+            | TeamEvent::TextReset { agent, .. }
             | TeamEvent::Tool { agent, .. }
             | TeamEvent::Step { agent, .. }
             | TeamEvent::StepDone { agent, .. }

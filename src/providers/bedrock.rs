@@ -274,6 +274,10 @@ pub fn converse_body_with_ttl(request: &ModelRequest, max_tokens: u32, caching: 
     let mut body = json!({"messages": messages, "inferenceConfig": {"maxTokens": max_tokens}});
     if let Some(effort) = request.reasoning {
         body["outputConfig"]["effort"] = json!(effort.as_str());
+        // These decide for themselves how much to think; the others only take the effort.
+        if ["sonnet-4-6", "opus-4-6"].iter().any(|m| request.model.contains(m)) {
+            body["additionalModelRequestFields"] = json!({"thinking": {"type": "adaptive"}});
+        }
     }
     // Converse takes the schema as a JSON string.
     if let Some(schema) = request.output_schema {
@@ -431,6 +435,9 @@ impl StreamAssembler {
                     if let Some(text) = piece["text"].as_str() {
                         let joined = format!("{}{text}", content["reasoningText"]["text"].as_str().unwrap_or_default());
                         content["reasoningText"]["text"] = json!(joined);
+                        if !text.is_empty() {
+                            on(ProviderEvent::ThinkingDelta(text.to_string()));
+                        }
                     }
                     if let Some(signature) = piece.get("signature") {
                         content["reasoningText"]["signature"] = signature.clone();
@@ -910,7 +917,7 @@ mod tests {
     }
 
     #[test]
-    fn streamed_reasoning_is_assembled_and_never_shown() {
+    fn streamed_reasoning_is_assembled_and_never_part_of_the_words() {
         let mut bytes = Vec::new();
         bytes.extend(event("contentBlockDelta", json!({"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "Riga, "}}})));
         bytes.extend(event("contentBlockDelta", json!({"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "so weather."}}})));
@@ -920,7 +927,7 @@ mod tests {
         bytes.extend(event("messageStop", json!({"stopReason": "end_turn"})));
         bytes.extend(event("metadata", json!({"usage": {"inputTokens": 1, "outputTokens": 1}, "metrics": {}})));
         let (r, events) = run_stream(&bytes, 9);
-        assert_eq!(events, vec![ProviderEvent::TextDelta("9°C".into())]);
+        assert_eq!(events, vec![ProviderEvent::ThinkingDelta("Riga, ".into()), ProviderEvent::ThinkingDelta("so weather.".into()), ProviderEvent::TextDelta("9°C".into())]);
         assert_eq!(r.unwrap().content, vec![
             Content::Reasoning { provider: "bedrock".into(), data: json!({"reasoningContent": {"reasoningText": {"text": "Riga, so weather.", "signature": "sig"}}}) },
             Content::Reasoning { provider: "bedrock".into(), data: json!({"reasoningContent": {"redactedContent": "AAEC"}}) },

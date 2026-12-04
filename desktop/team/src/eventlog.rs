@@ -21,7 +21,7 @@ use crate::events::TeamEvent;
 use crate::util;
 
 /// Pieces of text as it is typed: kept only for a screen that drops off for a moment.
-const TEXT_KEPT: usize = 2_000;
+const TEXT_KEPT: usize = 8_000;
 /// Events kept in memory, and the size at which the file is started anew.
 const KEPT: usize = 6_000;
 const FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -62,7 +62,7 @@ pub(crate) enum Replay {
 
 /// Text as it is typed: many a second, and whole again when the job ends.
 fn passing(event: &TeamEvent) -> bool {
-    matches!(event, TeamEvent::Text { .. })
+    matches!(event, TeamEvent::Text { .. } | TeamEvent::Thinking { .. } | TeamEvent::TextReset { .. })
 }
 
 impl EventLog {
@@ -136,6 +136,14 @@ impl EventLog {
     /// Everything kept of one job, oldest first.
     pub(crate) fn of_job(&self, job: &str) -> Vec<Arc<Numbered>> {
         self.inner.lock().unwrap().recent.iter().filter(|e| e.event["job"] == job).cloned().collect()
+    }
+
+    /// Everything of one job up to a number, the words it is typing too, oldest first.
+    pub(crate) fn story_of(&self, job: &str, upto: u64) -> Vec<Arc<Numbered>> {
+        let g = self.inner.lock().unwrap();
+        let mut all: Vec<_> = g.recent.iter().chain(&g.text).filter(|e| e.seq <= upto && e.event["job"] == job).cloned().collect();
+        all.sort_by_key(|e| e.seq);
+        all
     }
 
     /// The last number given.

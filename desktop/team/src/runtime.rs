@@ -458,7 +458,7 @@ impl Team {
             max_seconds: limits.job_minutes.map(|m| m.max(1) * 60),
         };
         agent = agent.budget(budget);
-        if let Some(e) = tuning.effort() {
+        if let Some(e) = tuning.effort().or_else(|| crate::build::effort(&rec.id)) {
             agent = agent.reasoning(e);
         }
         if let Some(p) = price {
@@ -720,6 +720,8 @@ impl Team {
             let (tu, us, mk, ca, sw, rc) = (tools_used.clone(), usage.clone(), marks.clone(), cache.clone(), switched.clone(), receipts.clone());
             let mut forward = move |event: Event| match event {
                 Event::TextDelta(text) => team.emit(TeamEvent::Text { job: jid.clone(), agent: aid.clone(), text }),
+                Event::ThinkingDelta(text) if crate::build::id_ok(&aid) => team.emit(TeamEvent::Thinking { job: jid.clone(), agent: aid.clone(), text }),
+                Event::Restarted { .. } if crate::build::id_ok(&aid) => team.emit(TeamEvent::TextReset { job: jid.clone(), agent: aid.clone() }),
                 Event::ToolCallStarted { id, name } => {
                     tu.lock().unwrap().push(name.clone());
                     if name == "connector_call" {

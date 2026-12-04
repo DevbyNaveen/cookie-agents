@@ -116,6 +116,8 @@ pub struct ModelResponse {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderEvent {
     TextDelta(String),
+    /// The model's thinking, as it shows it.
+    ThinkingDelta(String),
     ToolCallStarted { id: String, name: String },
     /// `from` was out of reach before any of its reply arrived, so the same
     /// request went to `to` (`providers::fallback`).

@@ -35,7 +35,9 @@ const FOLDER: &str = "/root/apps/app";
 const VERSIONS: &str = "/var/cookie-versions/app.git";
 const APPS_MOST: usize = 50;
 const MESSAGE_CHARS: usize = 8_000;
-const STEPS_SHOWN: usize = 60;
+const STEPS_SHOWN: usize = 240;
+/// How much of one thought is kept.
+const THOUGHT_CHARS: usize = 4_000;
 const UNTITLED: &str = "Untitled app";
 /// What an app's own agent is never given: it could take the app and its data away for good.
 pub(crate) const NEVER: [&str; 2] = ["parallax_vault_discard", "parallax_discard"];
@@ -55,6 +57,14 @@ struct Step {
     id: String,
     label: String,
     state: String,
+    /// What it is: `think` and `say` are its thoughts and words between steps; the rest, `steps::kind`.
+    kind: String,
+    /// When it began and ended, in seconds; 0 when that isn't known.
+    began: u64,
+    ended: u64,
+    /// What it says once done; not sent.
+    #[serde(skip)]
+    did: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -146,6 +156,76 @@ fn name_of(prompt: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_else(|| UNTITLED.into())
 }
 
+/// How hard an app's agent thinks (`COOKIE_BUILD_EFFORT`: low, medium or high); as its model does when unset.
+pub(crate) fn effort(id: &str) -> Option<cookie_harness::provider::Effort> {
+    use cookie_harness::provider::Effort;
+    let e = std::env::var("COOKIE_BUILD_EFFORT").ok().filter(|_| id_ok(id))?;
+    match e.trim() {
+        "low" => Some(Effort::Low),
+        "medium" => Some(Effort::Medium),
+        "high" => Some(Effort::High),
+        _ => None,
+    }
+}
+
+/// A job so far, in order: what it thought, said and did. The words it is writing now are apart.
+fn story(events: &[Arc<crate::eventlog::Numbered>], over: bool) -> (Vec<Step>, String) {
+    let mut out: Vec<Step> = Vec::new();
+    for e in events {
+        let s = |k: &str| e.event[k].as_str().unwrap_or("").to_string();
+        match e.event["kind"].as_str() {
+            Some(kind @ ("text" | "thinking")) => {
+                let kind = if kind == "text" { "say" } else { "think" };
+                // Blank lines alone are nothing said.
+                let blank = s("text").trim().is_empty();
+                match out.last_mut().filter(|l| l.kind == kind) {
+                    Some(l) => {
+                        l.label += &s("text");
+                        l.ended = e.at;
+                    }
+                    None if blank => {}
+                    None => out.push(Step { id: format!("{kind}-{}", e.seq), kind: kind.into(), label: s("text"), state: "done".into(), began: e.at, ended: e.at, ..Default::default() }),
+                }
+            }
+            Some("text_reset") => {
+                while out.last().is_some_and(|l| l.kind == "say" || l.kind == "think") {
+                    out.pop();
+                }
+            }
+            Some("step") => {
+                let (id, doing) = (s("id"), s("doing"));
+                let kind = crate::steps::kind(&s("name"), &doing).to_string();
+                match out.iter_mut().find(|x| x.id == id) {
+                    Some(x) => (x.label, x.kind, x.did) = (doing, kind, s("did")),
+                    None => out.push(Step { id, label: doing, did: s("did"), state: "working".into(), kind, began: e.at, ..Default::default() }),
+                }
+            }
+            Some("step_done") => {
+                let id = s("id");
+                if let Some(x) = out.iter_mut().find(|x| x.id == id) {
+                    x.state = if e.event["ok"] == true { "done" } else { "failed" }.into();
+                    x.ended = e.at;
+                    if !x.did.is_empty() && x.state == "done" {
+                        x.label = std::mem::take(&mut x.did);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = if out.last().is_some_and(|l| l.kind == "say") { out.pop().map(|l| l.label).unwrap_or_default() } else { String::new() };
+    for x in &mut out {
+        if over && x.state == "working" {
+            x.state = "failed".into();
+        }
+        if x.kind == "think" || x.kind == "say" {
+            x.label = util::clip(x.label.trim(), THOUGHT_CHARS);
+        }
+    }
+    let skip = out.len().saturating_sub(STEPS_SHOWN);
+    (out.split_off(skip), text)
+}
+
 impl Team {
     fn app_path(&self, id: &str) -> std::path::PathBuf {
         self.paths.agent(id).join("build.json")
@@ -171,35 +251,9 @@ impl Team {
         self.agents().await.iter().filter(|a| id_ok(&a.id)).flat_map(|a| self.jobs(&a.id)).filter(|j| of(j.started_at) == Some(month)).map(|j| j.microdollars).sum()
     }
 
-    /// The steps of a job, as they stand.
-    fn build_steps(&self, job: &str, over: bool) -> Vec<Step> {
-        let mut out: Vec<Step> = Vec::new();
-        for e in self.log.of_job(job) {
-            let id = e.event["id"].as_str().unwrap_or("").to_string();
-            match e.event["kind"].as_str() {
-                Some("step") => {
-                    let label = e.event["doing"].as_str().unwrap_or("").to_string();
-                    match out.iter_mut().find(|s| s.id == id) {
-                        Some(s) => s.label = label,
-                        None => out.push(Step { id, label, state: "working".into() }),
-                    }
-                }
-                Some("step_done") => {
-                    if let Some(s) = out.iter_mut().find(|s| s.id == id) {
-                        s.state = if e.event["ok"] == true { "done" } else { "failed" }.into();
-                    }
-                }
-                _ => {}
-            }
-        }
-        for s in out.iter_mut().filter(|s| over && s.state == "working") {
-            s.state = "failed".into();
-        }
-        let skip = out.len().saturating_sub(STEPS_SHOWN);
-        out.split_off(skip)
-    }
-
     async fn build_sh(self: &Arc<Self>, id: &str, script: &str) -> Result<String, String> {
+        // A computer made here by chance would have no internet, and Cookie would be given that one.
+        self.vault_call(id, "parallax_vault_open", json!({"name": VAULT, "network": true})).await?;
         let r = self.vault_call(id, "parallax_vault_run", json!({"name": VAULT, "command": script, "timeout": 45})).await?;
         let out = r["output"].as_str().unwrap_or("").trim().to_string();
         if r["code"] != 0 {
@@ -253,7 +307,11 @@ impl Team {
                 a.messages[i].job = next.clone();
                 continue;
             }
-            let version = match self.keep_app_version(id).await {
+            let (steps, saying) = story(&self.log.story_of(&job.id, u64::MAX), true);
+            // Only talk so far: there is no computer to look at, and none is started for it.
+            let worked = !a.versions.is_empty() || a.messages[..i].iter().flat_map(|m| &m.steps).chain(&steps).any(|s| !matches!(s.kind.as_str(), "say" | "think" | "plan" | "ask" | "search" | "page" | "memory"));
+            let kept = if worked { self.keep_app_version(id).await } else { Ok(None) };
+            let version = match kept {
                 Ok(Some(commit)) => {
                     let n = a.versions.last().map_or(0, |v| v.n) + 1;
                     let note = if n == 1 { "First version".to_string() } else { util::clip(a.messages[..i].iter().rev().find(|m| m.from == "you").map_or("Changed", |m| m.text.as_str()).trim(), 60) };
@@ -268,7 +326,11 @@ impl Team {
                 }
             };
             let m = &mut a.messages[i];
-            m.steps = self.build_steps(&job.id, true);
+            m.steps = steps;
+            // Cut off while it wrote: those words stay. Otherwise they are its answer.
+            if job.status != JobStatus::Done && !saying.trim().is_empty() {
+                m.steps.push(Step { id: "say-last".into(), label: util::clip(saying.trim(), THOUGHT_CHARS), state: "done".into(), kind: "say".into(), ..Default::default() });
+            }
             m.text = match job.status {
                 JobStatus::Done => job.answer.clone(),
                 JobStatus::Stopped => "Stopped. What was changed before then is still there; you can go back to any version.".into(),
@@ -308,7 +370,8 @@ impl Team {
         });
     }
 
-    fn app_view(&self, a: &AppFile) -> Value {
+    /// As it stood at event `seq`: a screen adds what came after.
+    fn app_view(&self, a: &AppFile, seq: u64) -> Value {
         let busy = self.busy().into_iter().any(|(x, _)| x == a.id);
         let pending = a.messages.iter().any(|m| !m.job.is_empty());
         let messages: Vec<Value> = a
@@ -317,7 +380,8 @@ impl Team {
             .map(|m| {
                 let mut v = serde_json::to_value(m).unwrap_or_default();
                 if !m.job.is_empty() {
-                    v["steps"] = json!(self.build_steps(&m.job, false));
+                    let (steps, text) = story(&self.log.story_of(&m.job, seq), false);
+                    (v["steps"], v["text"], v["working"]) = (json!(steps), json!(text), json!(true));
                 }
                 if let Some(o) = v.as_object_mut() {
                     o.remove("job");
@@ -335,7 +399,8 @@ impl Team {
         json!({
             "id": a.id, "name": a.name, "created_at": a.created_at, "updated_at": a.updated_at,
             "state": if !(busy || pending) { "ready" } else if a.versions.is_empty() { "building" } else { "changing" },
-            "messages": messages, "asks": asks,
+            "seq": seq, "messages": messages, "asks": asks,
+            "plan": if busy || pending { json!(self.todos(&a.id)) } else { json!([]) },
             "versions": a.versions.iter().map(|v| json!({"n": v.n, "at": v.at, "note": v.note})).collect::<Vec<_>>(),
             "current": a.current, "live": a.live, "live_url": a.live_url,
         })
@@ -459,7 +524,7 @@ async fn list(State(team): State<Arc<Team>>) -> Answer {
     let seq = team.log.last();
     let mut all: Vec<AppFile> = team.agents().await.iter().filter_map(|a| team.app_file(&a.id)).collect();
     all.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
-    Ok(Json(json!({"seq": seq, "apps": all.iter().map(|a| team.app_view(a)).collect::<Vec<_>>()})))
+    Ok(Json(json!({"seq": seq, "apps": all.iter().map(|a| team.app_view(a, seq)).collect::<Vec<_>>()})))
 }
 
 async fn one(State(team): State<Arc<Team>>, Path(id): Path<String>) -> Answer {
@@ -469,7 +534,7 @@ async fn one(State(team): State<Arc<Team>>, Path(id): Path<String>) -> Answer {
         let t = team.clone();
         tokio::spawn(async move { t.settle_app(&id).await });
     }
-    Ok(Json(json!({"seq": seq, "app": team.app_view(&a)})))
+    Ok(Json(json!({"seq": seq, "app": team.app_view(&a, seq)})))
 }
 
 #[derive(Deserialize)]
@@ -519,7 +584,7 @@ async fn create(State(team): State<Arc<Team>>, Json(p): Json<Prompt>) -> Answer 
         let _ = team.fire(&hired.id, false).await;
         return Err(e.into());
     }
-    Ok(Json(json!({"app": team.app_view(&a)})))
+    Ok(Json(json!({"app": team.app_view(&a, team.log.last())})))
 }
 
 async fn message(State(team): State<Arc<Team>>, Path(id): Path<String>, Json(p): Json<Prompt>) -> Answer {
@@ -528,7 +593,7 @@ async fn message(State(team): State<Arc<Team>>, Path(id): Path<String>, Json(p):
     let _one = l.lock().await;
     let mut a = team.app_file(&id).ok_or_else(gone)?;
     team.build_send(&mut a, &p.text, p.about.as_ref()).await?;
-    Ok(Json(json!({"app": team.app_view(&a)})))
+    Ok(Json(json!({"app": team.app_view(&a, team.log.last())})))
 }
 
 async fn stop(State(team): State<Arc<Team>>, Path(id): Path<String>) -> Answer {
@@ -553,7 +618,7 @@ async fn restore(State(team): State<Arc<Team>>, Path(id): Path<String>, Json(to)
     a.current = Some(v.n);
     team.save_app(&a)?;
     team.emit(TeamEvent::Workspace { agent: id });
-    Ok(Json(json!({"app": team.app_view(&a)})))
+    Ok(Json(json!({"app": team.app_view(&a, team.log.last())})))
 }
 
 #[derive(Deserialize)]
@@ -571,7 +636,7 @@ async fn rename(State(team): State<Arc<Team>>, Path(id): Path<String>, Json(n): 
         team.save_app(&a)?;
         team.emit(TeamEvent::Workspace { agent: id });
     }
-    Ok(Json(json!({"app": team.app_view(&a)})))
+    Ok(Json(json!({"app": team.app_view(&a, team.log.last())})))
 }
 
 async fn remove(State(team): State<Arc<Team>>, Path(id): Path<String>) -> Answer {
@@ -632,7 +697,7 @@ async fn publish(State(team): State<Arc<Team>>, Path(id): Path<String>, Json(d):
     a.live_url = r["live"].as_str().map(str::to_string);
     team.save_app(&a)?;
     team.emit(TeamEvent::Workspace { agent: id });
-    Ok(Json(json!({"app": team.app_view(&a)})))
+    Ok(Json(json!({"app": team.app_view(&a, team.log.last())})))
 }
 
 #[derive(Deserialize)]
@@ -713,7 +778,9 @@ async fn events(State(team): State<Arc<Team>>, headers: HeaderMap, Query(q): Que
     fn one(e: &crate::eventlog::Numbered) -> Option<SseEvent> {
         let agent = e.event["agent"].as_str().or(e.event["approval"]["agent"].as_str()).or(e.event["question"]["agent"].as_str())?;
         let kind = e.event["kind"].as_str()?;
-        (id_ok(agent) && kind != "text").then(|| SseEvent::default().id(e.seq.to_string()).json_data(json!({"app": agent, "kind": kind})).unwrap_or_default())
+        // Its words go along as it writes them; of the rest, only that something changed.
+        let text = matches!(kind, "text" | "thinking").then(|| e.event["text"].clone());
+        id_ok(agent).then(|| SseEvent::default().id(e.seq.to_string()).json_data(json!({"app": agent, "kind": kind, "text": text})).unwrap_or_default())
     }
     let (mut first, upto): (Vec<SseEvent>, u64) = match replay {
         crate::eventlog::Replay::From(missed) => (missed.iter().filter_map(|e| one(e)).collect(), missed.last().map_or(0, |e| e.seq)),
@@ -745,6 +812,23 @@ mod tests {
             let w = why_not(e);
             assert!(!w.contains("HTTP") && !w.contains("provider"), "{w}");
         }
+    }
+
+    #[test]
+    fn a_story_keeps_its_order_and_its_last_words_apart() {
+        let ev: Vec<_> = [
+            json!({"kind": "thinking", "text": "They want "}), json!({"kind": "thinking", "text": "invoices."}),
+            json!({"kind": "text", "text": "On "}), json!({"kind": "text", "text": "it."}),
+            json!({"kind": "step", "id": "1", "name": "parallax_vault_write", "doing": "Changing the code", "did": "Changed the code"}),
+            json!({"kind": "step", "id": "1", "name": "parallax_vault_write", "doing": "Writing App.tsx", "did": "Wrote App.tsx"}),
+            json!({"kind": "step_done", "id": "1", "ok": true}),
+            json!({"kind": "text", "text": "Half"}), json!({"kind": "text_reset"}), json!({"kind": "text", "text": "Done."}),
+        ].into_iter().enumerate().map(|(i, event)| Arc::new(crate::eventlog::Numbered { seq: i as u64 + 1, at: 100 + i as u64, event })).collect();
+        let (steps, text) = story(&ev, true);
+        let all: Vec<_> = steps.iter().map(|s| (s.kind.as_str(), s.label.as_str(), s.state.as_str())).collect();
+        assert_eq!(all, [("think", "They want invoices.", "done"), ("say", "On it.", "done"), ("write", "Wrote App.tsx", "done")]);
+        assert_eq!(text, "Done.");
+        assert_eq!(story(&ev[..5], true).0.last().unwrap().state, "failed", "cut off");
     }
 
     #[test]

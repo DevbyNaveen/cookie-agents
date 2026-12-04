@@ -124,8 +124,18 @@ pub(crate) fn words(team: &Team, name: &str, args: &Value) -> (String, String, O
         "workers" => ("Splitting the work".into(), "Split the work".into(), None),
         "race" | "parallax_race" => ("Trying several ways at once".into(), "Tried several ways at once".into(), None),
         "parallax_vault_open" => ("Starting its computer".into(), "Started its computer".into(), None),
+        "parallax_vault_run" | "parallax_vault_term" | "parallax_vault_job_start" if args["command"].is_string() => {
+            let (doing, did) = command(args["command"].as_str().unwrap_or_default());
+            (doing.into(), did.into(), None)
+        }
         "parallax_vault_run" | "parallax_vault_launch" | "parallax_vault_act" => ("Working on its computer".into(), "Worked on its computer".into(), None),
-        "parallax_vault_read" | "parallax_vault_search" | "parallax_vault_files" => ("Reading the code".into(), "Read the code".into(), None),
+        "parallax_vault_search" => (format!("Looking through the code{}", quoted("pattern")), format!("Looked through the code{}", quoted("pattern")), None),
+        "parallax_vault_read" | "parallax_vault_write" | "parallax_vault_edit" if file("path").is_some() => {
+            let f = file("path").unwrap_or_default();
+            let (a, b) = match name { "parallax_vault_read" => ("Reading", "Read"), "parallax_vault_write" => ("Writing", "Wrote"), _ => ("Editing", "Edited") };
+            (format!("{a} {f}"), format!("{b} {f}"), None)
+        }
+        "parallax_vault_read" | "parallax_vault_files" => ("Reading the code".into(), "Read the code".into(), None),
         "parallax_vault_write" | "parallax_vault_edit" => ("Changing the code".into(), "Changed the code".into(), None),
         "parallax_vault_term" => ("Working in its terminal".into(), "Worked in its terminal".into(), None),
         "parallax_vault_page" => ("Trying out the app".into(), "Tried out the app".into(), None),
@@ -135,8 +145,8 @@ pub(crate) fn words(team: &Team, name: &str, args: &Value) -> (String, String, O
         "browser_problems" => ("Checking the page for errors".into(), "Checked the page for errors".into(), None),
         "parallax_vault_look" | "parallax_vaults" => ("Looking at its computer".into(), "Looked at its computer".into(), None),
         "parallax_vault_resize" => ("Resizing its computer".into(), "Resized its computer".into(), None),
-        "parallax_vault_job_start" => ("Starting a long job".into(), "Started a long job".into(), None),
-        "parallax_vault_job" => ("Checking on a long job".into(), "Checked on a long job".into(), None),
+        "parallax_vault_job_start" => ("Starting a long step".into(), "Started a long step".into(), None),
+        "parallax_vault_job" => ("Waiting for a long step".into(), "Waited for a long step".into(), None),
         "parallax_vault_job_stop" => ("Stopping a long job".into(), "Stopped a long job".into(), None),
         "parallax_vault_sleep" | "parallax_vaults_sleep_all" => ("Putting its computer to sleep".into(), "Put its computer to sleep".into(), None),
         "vault_install" => ("Installing software".into(), "Installed software".into(), None),
@@ -155,6 +165,55 @@ pub(crate) fn words(team: &Team, name: &str, args: &Value) -> (String, String, O
         }
     };
     (doing, did, with)
+}
+
+/// What a command on its computer is for, as far as its words tell.
+fn command(c: &str) -> (&'static str, &'static str) {
+    let has = |w: &[&str]| w.iter().any(|w| c.contains(w));
+    if has(&["npm install", "npm i ", "npm ci", "pnpm add", "pnpm install", "yarn add", "apt-get install", "apt install", "pip install", "npx shadcn"]) {
+        ("Installing what it needs", "Installed what it needs")
+    } else if has(&["npm create", "create vite", "npm init"]) {
+        ("Setting up the project", "Set up the project")
+    } else if has(&["npm test", "npm run test", "vitest", "playwright", "node --test", "check.sh"]) {
+        ("Testing the app", "Tested the app")
+    } else if has(&["curl ", "wget "]) {
+        ("Trying out the app", "Tried out the app")
+    } else if has(&["npm run build", "vite build", "tsc"]) {
+        ("Building the app", "Built the app")
+    } else if has(&["npm run dev", "npm start", "npm run start", "node server"]) {
+        ("Starting the app", "Started the app")
+    } else if has(&["git "]) {
+        ("Saving the work", "Saved the work")
+    } else if has(&["cat ", "ls ", "grep ", "head ", "tail ", "find ", "sed -n"]) {
+        ("Looking at the files", "Looked at the files")
+    } else if has(&["mkdir", "cp ", "mv ", "rm "]) {
+        ("Setting up the files", "Set up the files")
+    } else {
+        ("Running a command", "Ran a command")
+    }
+}
+
+/// What kind of work a step is, for its picture on Build's screen.
+pub(crate) fn kind(name: &str, doing: &str) -> &'static str {
+    match name {
+        "todo_list" => "plan",
+        "ask_person" => "ask",
+        "web_search" | "find_images" => "search",
+        "read_url" | "read_page" | "read_url_fields" | "browser_open" | "browser_read" => "page",
+        "recall" | "search_history" | "remember" | "save_note" | "project_recall" | "project_remember" => "memory",
+        "parallax_vault_write" | "parallax_vault_edit" | "write_file" | "edit_file" => "write",
+        "parallax_vault_read" | "parallax_vault_search" | "parallax_vault_files" | "read_file" => "read",
+        "parallax_vault_page" | "browser_problems" | "done_check" => "test",
+        "parallax_vault_open" | "parallax_vault_look" | "parallax_vaults" | "parallax_vault_resize" => "computer",
+        "parallax_vault_app" => "app",
+        "parallax_vault_job" | "wait_for" => "wait",
+        "parallax_vault_publish" | "publish_site" | "site_go_public" => "live",
+        "connector_call" | "connector_actions" | "app_call" => "connect",
+        _ if doing.starts_with("Test") || doing.starts_with("Trying") => "test",
+        _ if doing.starts_with("Install") || doing.starts_with("Setting up the project") => "install",
+        _ if doing.starts_with("Starting the app") => "app",
+        _ => "run",
+    }
 }
 
 /// What kind of step this is and its one short detail, for folding steps the way a reader
@@ -220,6 +279,10 @@ mod tests {
         assert_eq!(words(&team, "read_url", &json!({"url": "https://www.example.com/a/b"})).0, "Reading a page on example.com");
         assert_eq!(words(&team, "message", &json!({"to": "@nobody"})).0, "Messaging nobody");
         assert_eq!(words(&team, "mystery_tool", &json!({})).1, "Used mystery tool", "never a bare 'did a step'");
+        assert_eq!(words(&team, "parallax_vault_write", &json!({"path": "/root/apps/app/src/App.tsx"})).0, "Writing App.tsx");
+        assert_eq!(words(&team, "parallax_vault_write", &json!(null)).0, "Changing the code");
+        let (doing, did, _) = words(&team, "parallax_vault_term", &json!({"command": "cd /root/apps/app && npm install zod"}));
+        assert_eq!((doing.as_str(), did.as_str(), kind("parallax_vault_term", &doing)), ("Installing what it needs", "Installed what it needs", "install"));
         assert_eq!(words(&team, "read_artifact", &json!({})).1, "Read a helper's full report");
         assert_eq!(helper_title(&json!({"title": "Competitor pricing"})), "Competitor pricing");
         assert_eq!(brief("web_search", &json!({"query": "acme bot pricing"})), ("search", Some("acme bot pricing".into())));
