@@ -69,6 +69,9 @@ async fn serve_one(State(host): State<Host>, req: Request) -> Response {
         Ok(t) => t,
         Err(e) => return refused(StatusCode::SERVICE_UNAVAILABLE, &e),
     };
+    if let Some(m) = header("x-enkeon-memory") {
+        team.keep_memory_proof(&m);
+    }
     let Some(Ok(uri)) = path.strip_prefix("/build").map(str::parse::<Uri>) else {
         return refused(StatusCode::NOT_FOUND, "Nothing here.");
     };

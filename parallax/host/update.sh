@@ -95,6 +95,10 @@ if [ ! -f "$IMG" ] || [ "${REBUILD_IMAGE:-0}" = 1 ]; then
   chroot /mnt/vroot /bin/sh -c 'export DEBIAN_FRONTEND=noninteractive; mv /etc/apt/sources.list.d/mozilla.list /root/; apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates >/dev/null 2>&1; mv /root/mozilla.list /etc/apt/sources.list.d/'
   chroot /mnt/vroot /bin/sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates xvfb at-spi2-core libatk-adaptor dbus dbus-x11 zenity mousepad fonts-dejavu-core procps iproute2 iputils-ping curl git nodejs npm sqlite3 python3 build-essential firefox libreoffice-calc libreoffice-writer libreoffice-gtk3 >/dev/null 2>&1; echo apt $?' | sed 's/^/COOKIE chroot /'
   say "in the image: $(chroot /mnt/vroot sh -c 'for c in firefox libreoffice mousepad zenity ip git node npm sqlite3 python3 cc; do command -v $c >/dev/null && printf "%s " $c; done; firefox --version 2>&1 | head -1')"
+  # Node 22 from its makers (Ubuntu's is too old for today's web tools), checked against their list.
+  N=$(curl -fsSL https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt | grep 'linux-x64.tar.xz$')
+  curl -fsSL -o /root/node.tar.xz "https://nodejs.org/dist/latest-v22.x/${N##* }" && echo "${N%% *}  /root/node.tar.xz" | sha256sum -c - >/dev/null && tar xJf /root/node.tar.xz -C /mnt/vroot/usr/local --strip-components=1 --exclude='*.md' --exclude=LICENSE
+  say "node in the image: $(chroot /mnt/vroot /usr/local/bin/node --version 2>&1)"
   # Firefox starts working at once: no welcome tour, no telemetry, no default-browser question.
   mkdir -p /mnt/vroot/etc/firefox/policies
   cat > /mnt/vroot/etc/firefox/policies/policies.json <<'POL'

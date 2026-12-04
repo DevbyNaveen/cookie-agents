@@ -41,9 +41,10 @@ pub(crate) const NEVER: [&str; 2] = ["parallax_vault_discard", "parallax_discard
 pub(crate) const APP_GONE: &str = "That app isn't here.";
 
 const JOB: &str = "Build the app this person describes, in the folder /root/apps/app of your vault called `app` (open it with network: true). \
-Use React with Vite and TypeScript, Tailwind and shadcn/ui for the screens, and a small Node server with SQLite under $DATA_DIR when it keeps data, unless they ask for something else. \
+Use React with Vite and TypeScript, Tailwind and shadcn/ui for the screens, and a small Node server (Node 22) with SQLite (node:sqlite, built in) under $DATA_DIR when it keeps data, unless they ask for something else. \
 Run it with parallax_vault_app as the app called `app`, use every part of it yourself, and fix what is wrong before you say it is done. \
-They may know nothing about code: write to them in plain, short words, and never ask them something you can decide well yourself.";
+They may know nothing about code: write to them in plain, short words, and never ask them something you can decide well yourself. \
+When you have project_recall, look there first, and keep what they decide with project_remember.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -108,6 +109,11 @@ pub(crate) fn id_ok(id: &str) -> bool {
 /// The model a Build host was told to use.
 pub(crate) fn host_model() -> Option<String> {
     std::env::var("COOKIE_BUILD_MODEL").ok().map(|m| m.trim().to_string()).filter(|m| !m.is_empty())
+}
+
+/// The cheaper model that writes the code, when the host names one.
+pub(crate) fn code_model() -> Option<String> {
+    std::env::var("COOKIE_BUILD_CODE_MODEL").ok().map(|m| m.trim().to_string()).filter(|m| !m.is_empty())
 }
 
 /// "Build me a client portal where…" → "Client portal".

@@ -527,7 +527,7 @@ impl Team {
     pub async fn auto_skill_agent(self: &Arc<Self>, agent: &str) -> Result<Vec<String>, String> {
         let rec = self.agent(agent).await?;
         let marker = self.learning_dir(agent).join("picked.json");
-        if marker.is_file() || rec.shadow_of.is_some() || crate::bench::is_probe(agent) {
+        if marker.is_file() || crate::build::id_ok(agent) || rec.shadow_of.is_some() || crate::bench::is_probe(agent) {
             return Ok(Vec::new());
         }
         self.seed_shelf();
@@ -1069,7 +1069,7 @@ impl Team {
             }
             // An agent not yet given its skills (hired before this, or from a pack or a split).
             let agents = team.agents().await;
-            if let Some(a) = agents.iter().find(|a| a.shadow_of.is_none() && !crate::bench::is_probe(&a.id) && !team.learning_dir(&a.id).join("picked.json").is_file()) {
+            if let Some(a) = agents.iter().find(|a| a.shadow_of.is_none() && !crate::build::id_ok(&a.id) && !crate::bench::is_probe(&a.id) && !team.learning_dir(&a.id).join("picked.json").is_file()) {
                 if let Err(e) = team.auto_skill_agent(&a.id).await {
                     tracing::warn!("skills for {}: {e}", a.name);
                 }

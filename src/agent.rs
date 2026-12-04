@@ -73,6 +73,9 @@ pub struct Agent {
     pub(crate) quarantine: Vec<(String, bool)>,
     /// A faster, cheaper model for the routine steps (`Agent::routine_model`).
     pub(crate) routine: Option<(String, Arc<dyn Provider>)>,
+    /// A cheaper model that does the work once it is planned, and the tools whose results go back to the
+    /// main model (`Agent::worker_model`).
+    pub(crate) worker: Option<(String, Arc<dyn Provider>, Vec<String>)>,
 }
 
 /// Where a run starts from: what is trusted, what it may spend, how deep it
@@ -147,6 +150,9 @@ const CONTINUE_AT_MOST: usize = 8;
 
 /// How many replies that broke off part-way a run asks for again.
 const BROKEN_AT_MOST: usize = 3;
+
+/// Rounds the main model keeps before its worker takes over: the plan and the first steps.
+const PLANNED_AFTER: usize = 3;
 
 /// How many blank replies a run asks again about before one stands.
 const EMPTY_AT_MOST: usize = 2;
@@ -347,6 +353,8 @@ impl Agent {
         let mut escalated = false;
         // The last round only read, and every read worked: gathering, the routine model's work.
         let mut gathering = false;
+        // The job is planned and its last steps worked: the worker model's work.
+        let mut working = false;
         // The routine model tried to answer: this call goes to the main model instead.
         let mut routine_off = false;
         let mut said: Vec<String> = Vec::new();
@@ -431,9 +439,13 @@ impl Agent {
             } else {
                 meter.begin_call(&budget)?;
             }
-            let on_routine = gathering && !routine_off && !escalated && closing.is_none() && self.routine.is_some();
-            let (call_model, call_provider) = match (&self.routine, on_routine) {
-                (Some((m, p)), true) => (m.clone(), p.clone()),
+            let may_help = !routine_off && !escalated && closing.is_none();
+            let on_worker = working && may_help && self.worker.is_some();
+            let on_routine = !on_worker && gathering && may_help && self.routine.is_some();
+            let on_helper = on_worker || on_routine;
+            let (call_model, call_provider) = match (&self.worker, &self.routine) {
+                (Some((m, p, _)), _) if on_worker => (m.clone(), p.clone()),
+                (_, Some((m, p))) if on_routine => (m.clone(), p.clone()),
                 _ => (asking.0.clone(), asking.1.clone()),
             };
             let request = ModelRequest { model: &call_model, system: &system, messages: &view, tools: specs.clone(), reasoning: self.reasoning, output_schema: self.output_schema.as_ref(), prefix_ttl: self.prefix_ttl };
@@ -445,9 +457,9 @@ impl Agent {
                 began_reply |= matches!(event, ProviderEvent::TextDelta(_) | ProviderEvent::ToolCallStarted { .. });
                 on_event(match event {
                     // The routine model's words aren't streamed: if it answers, the main model answers instead.
-                    ProviderEvent::TextDelta(_) if on_routine => return,
+                    ProviderEvent::TextDelta(_) if on_helper => return,
                     ProviderEvent::TextDelta(text) => Event::TextDelta(text),
-                    ProviderEvent::ToolCallStarted { id, name } if on_routine => {
+                    ProviderEvent::ToolCallStarted { id, name } if on_helper => {
                         held.push((id, name));
                         return;
                     }
@@ -583,7 +595,9 @@ impl Agent {
                     _ => true,
                 }) && any
             };
-            if on_routine && !only_reads(&response.content) {
+            // The worker may change things, but the answer is never its to give.
+            let no_step = !response.content.iter().any(|c| matches!(c, Content::ToolCall { .. }));
+            if (on_routine && !only_reads(&response.content)) || (on_worker && no_step) {
                 routine_off = true;
                 continue;
             }
@@ -753,6 +767,9 @@ impl Agent {
             gathering = !finished.is_empty()
                 && finished.iter().all(|(_, err)| !*err)
                 && calls.iter().all(|(_, name, _)| tools.iter().any(|t| t.spec().name == *name && t.spec().effect == crate::tool::Effect::Read));
+            working = rounds + 1 >= PLANNED_AFTER
+                && finished.iter().any(|(_, err)| !*err)
+                && self.worker.as_ref().is_some_and(|(_, _, review)| !calls.iter().any(|(_, name, _)| review.iter().any(|r| r == name)));
             // Two rounds in a row where every step failed: a stronger model takes the rest of the run.
             if !finished.is_empty() && finished.iter().all(|(_, err)| *err) {
                 failed_rounds += 1;
@@ -977,6 +994,19 @@ mod tests {
             Ok(format!("{}: 9°C", args["city"].as_str().unwrap_or("?")))
         })
         .parallel_safe()
+    }
+
+    #[tokio::test]
+    async fn the_worker_works_once_it_is_planned_and_the_main_model_reviews_and_answers() {
+        let step = |id: &str| Scripted::call(id, "weather", json!({"city": id}));
+        let main = Arc::new(Scripted::new(vec![step("a"), step("b"), step("c"), step("review"), Scripted::text("done")]));
+        let worker = Arc::new(Scripted::new(vec![Scripted::call("w", "look", json!({})), step("x"), Scripted::text("cheap answer")]));
+        let look = tool("look", "A picture of the page", json!({"type": "object"}), Effect::Read, |_| async move { Ok("ok".to_string()) });
+        let a = Agent::with_provider(main.clone(), "main").tool(weather()).tool(look).worker_with("worker", worker.clone(), &["look"]);
+        let out = a.run("build it").await.unwrap();
+        assert_eq!(out, "done", "the answer is the main model's");
+        assert_eq!(main.asked().len(), 5, "it planned, looked at the picture, and answered");
+        assert_eq!(worker.asked().len(), 3, "it worked, and its answer was set aside");
     }
 
     #[tokio::test]

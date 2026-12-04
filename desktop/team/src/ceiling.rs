@@ -273,6 +273,10 @@ impl Team {
             let _ = self.edit_watched(|all| all.retain(|x| !(x.agent == w.agent && x.job == w.job)));
             ended += 1;
             tracing::info!(agent = %w.agent, job = %w.job, state = %state, "long job ended");
+            // An app's agent looks at its own long jobs while it works.
+            if crate::build::id_ok(&w.agent) {
+                continue;
+            }
             let _ = self.give_work(&w.agent, text, Trigger::Inbox).await;
         }
         ended

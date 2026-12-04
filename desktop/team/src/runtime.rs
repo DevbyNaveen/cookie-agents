@@ -120,7 +120,8 @@ pub(crate) fn side_of(key: &str) -> Option<&str> {
 }
 
 /// Tools whose changes stay inside a rewindable world of the agent's own (`Policy::contained`).
-const CONTAINED: [&str; 28] = [
+const CONTAINED: [&str; 29] = [
+    crate::buildmemory::KEEP_TOOL,
     "parallax_vault_resize", "parallax_vault_job_start", "parallax_vault_job_stop", crate::ceiling::INSTALL_TOOL,
     "workers", "race",
     "parallax_open", "parallax_fork", "parallax_do", "parallax_undo", "parallax_branch", "parallax_script", "parallax_race",
@@ -384,6 +385,7 @@ impl Team {
         // Enkeon Build's connectors, for the agents that make apps there (`connections`).
         if crate::build::id_ok(&rec.id) && !outside {
             all_tools.extend(self.connection_tools().await);
+            all_tools.extend(crate::buildmemory::tools(self, &rec.id));
         }
         // Helpers to send out side by side are made of these same tools (see the end).
         let helpers_may = crate::helpers::allowed(rec, trigger, probation) && mode == Mode::Ask && !crate::bench::is_probe(&rec.id);
@@ -499,6 +501,12 @@ impl Team {
         if let Some(m) = routine.filter(|m| *m != rec.model && Agent::new(m).is_ok()) {
             agent = agent.routine_model(&m).map_err(|e| e.to_string())?;
         }
+        // Build: the host's model plans, designs and judges what it sees; a cheaper one writes the code.
+        if crate::build::id_ok(&rec.id) {
+            if let Some(m) = crate::build::code_model().filter(|m| *m != rec.model) {
+                agent = agent.worker_model(&m, &["parallax_vault_page"]).map_err(|e| e.to_string())?;
+            }
+        }
         // Where its steps keep failing, a stronger model takes the rest of the job (`failover::stronger`).
         if let Some(up) = crate::failover::stronger(&rec.model).filter(|_| !named_only).filter(|m| Agent::new(m).is_ok()) {
             agent = agent.escalate_to(&up).map_err(|e| e.to_string())?;
@@ -585,6 +593,11 @@ impl Team {
         };
         let agent_id = agent_id.as_str();
         let rec = self.agent(agent_id).await?;
+        // An app's agent works only on what the person (or their automation) asked, one job at a time: a
+        // second one beside it would not know the request, and would change the same files.
+        if crate::build::id_ok(agent_id) && !matches!(trigger, Trigger::Chat) {
+            return Err("This agent works only on its app.".into());
+        }
         let text = text.trim().to_string();
         if text.is_empty() {
             return Err("Say what you need.".into());

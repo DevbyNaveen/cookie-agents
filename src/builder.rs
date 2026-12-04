@@ -53,6 +53,7 @@ impl Agent {
             escalate: None,
             quarantine: Vec::new(),
             routine: None,
+            worker: None,
             action_ledger: None,
             close_with_answer: false,
             finish_check: false,
@@ -92,6 +93,20 @@ impl Agent {
         let id = ModelId::parse(id)?;
         self.escalate = Some((id.model.clone(), providers::resolve(&id)?));
         Ok(self)
+    }
+
+    /// A cheaper model (`provider:model`) that does the work once this one has planned it. After a call to
+    /// one of `review` (a picture of the page, say), and for the answer, this model is asked again.
+    pub fn worker_model(mut self, id: &str, review: &[&str]) -> Result<Self> {
+        let id = ModelId::parse(id)?;
+        self.worker = Some((id.model.clone(), providers::resolve(&id)?, review.iter().map(|r| r.to_string()).collect()));
+        Ok(self)
+    }
+
+    /// The same with a provider already made.
+    pub fn worker_with(mut self, model: impl Into<String>, provider: Arc<dyn Provider>, review: &[&str]) -> Self {
+        self.worker = Some((model.into(), provider, review.iter().map(|r| r.to_string()).collect()));
+        self
     }
 
     /// A faster, cheaper model (`provider:model`) for the routine steps: the

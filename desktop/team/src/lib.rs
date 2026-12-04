@@ -55,6 +55,7 @@ pub mod evals;
 pub mod automations;
 pub mod build;
 pub mod buildhost;
+pub mod buildmemory;
 pub mod connections;
 pub mod eventlog;
 pub mod events;
