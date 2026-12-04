@@ -125,6 +125,10 @@ pub(crate) fn allowed(rec: &AgentRecord, trigger: &Trigger, probation: bool) -> 
 
 /// The model for the job: the agent's own, or a smaller or stronger one of the same maker when one is known.
 pub fn size_model(own: &str, size: &str) -> String {
+    // A Build host uses only models it was told of.
+    if crate::build::host_model().is_some() {
+        return own.to_string();
+    }
     let (prov, _) = own.split_once(':').unwrap_or((own, ""));
     let pick = match (prov, size) {
         ("anthropic", "small") => Some("anthropic:claude-haiku-5-5"),

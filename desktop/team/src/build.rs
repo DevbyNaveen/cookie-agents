@@ -36,6 +36,8 @@ const VERSIONS: &str = "/var/cookie-versions/app.git";
 const APPS_MOST: usize = 50;
 const MESSAGE_CHARS: usize = 8_000;
 const STEPS_SHOWN: usize = 60;
+/// What an app's own agent is never given: it could take the app and its data away for good.
+pub(crate) const NEVER: [&str; 2] = ["parallax_vault_discard", "parallax_discard"];
 pub(crate) const APP_GONE: &str = "That app isn't here.";
 
 const JOB: &str = "Build the app this person describes, in the folder /root/apps/app of your vault called `app` (open it with network: true). \
@@ -101,6 +103,11 @@ fn lock(id: &str) -> Arc<tokio::sync::Mutex<()>> {
 
 pub(crate) fn id_ok(id: &str) -> bool {
     id.len() == 18 && id.starts_with("b-") && id[2..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// The model a Build host was told to use.
+pub(crate) fn host_model() -> Option<String> {
+    std::env::var("COOKIE_BUILD_MODEL").ok().map(|m| m.trim().to_string()).filter(|m| !m.is_empty())
 }
 
 /// "Build me a client portal where…" → "Client portal".
@@ -183,8 +190,8 @@ impl Team {
     /// Keep the code as it is now. The commit, when something changed since the last.
     async fn keep_app_version(self: &Arc<Self>, id: &str) -> Result<Option<String>, String> {
         let script = format!(
-            "[ -d {FOLDER} ] || exit 0; export GIT_DIR={VERSIONS} GIT_WORK_TREE={FOLDER}; \
-             [ -d {VERSIONS} ] || {{ git init -q --bare {VERSIONS} && git config core.bare false; }}; \
+            "[ -d {FOLDER} ] || exit 0; [ -f {VERSIONS}/HEAD ] || {{ git init -q --bare {VERSIONS} && git --git-dir={VERSIONS} config core.bare false; }} || exit 1; \
+             export GIT_DIR={VERSIONS} GIT_WORK_TREE={FOLDER}; mkdir -p {VERSIONS}/info; \
              printf '%s\\n' node_modules/ .git/ dist/ build/ .next/ .vite/ coverage/ test-results/ '.env' '.env.*' '*.sqlite' '*.sqlite-*' '*.db' > {VERSIONS}/info/exclude; \
              cd {FOLDER} && git add -A && {{ git diff --cached --quiet HEAD 2>/dev/null && exit 0; git -c user.name=Cookie -c user.email=cookie@localhost commit -q -m version && git rev-parse HEAD; }}"
         );
@@ -334,6 +341,12 @@ impl Team {
             a.messages.push(Message { id: util::new_id("m"), from: "you".into(), text: text.into(), at: now, ..Default::default() });
             return self.save_app(a);
         }
+        // The host's model, for apps made before it changed too.
+        if let Some(m) = host_model() {
+            if self.agent(&a.id).await?.model != m {
+                self.update(&a.id, crate::Patch { model: Some(m), ..Default::default() }).await?;
+            }
+        }
         let job = self.start_job(&a.id, text.to_string(), about.map(About::attached).into_iter().collect(), Trigger::Chat).await?;
         a.messages.push(Message { id: util::new_id("m"), from: "you".into(), text: text.into(), at: now, ..Default::default() });
         a.messages.push(Message { id: util::new_id("m"), from: "cookie".into(), at: now, job, ..Default::default() });
@@ -463,7 +476,7 @@ async fn create(State(team): State<Arc<Team>>, Json(p): Json<Prompt>) -> Answer 
     if team.agents().await.iter().filter(|a| id_ok(&a.id)).count() >= APPS_MOST {
         return Err(format!("You can have {APPS_MOST} apps. Delete one you no longer need.").into());
     }
-    let model = match std::env::var("COOKIE_BUILD_MODEL").ok().filter(|m| !m.trim().is_empty()) {
+    let model = match host_model() {
         Some(m) => m,
         None => team.agents().await.first().map(|a| a.model.clone()).ok_or("Choose a model first (COOKIE_BUILD_MODEL).".to_string())?,
     };

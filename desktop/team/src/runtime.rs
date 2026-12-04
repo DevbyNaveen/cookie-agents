@@ -377,6 +377,10 @@ impl Team {
         if rec.grants.apps && !outside && !crate::bench::is_probe(&rec.id) {
             all_tools.extend(self.mcp_tools().await);
         }
+        // An app's computer holds a person's app and its data: only the person deletes it (`build::remove`).
+        if crate::build::id_ok(&rec.id) {
+            all_tools.retain(|t| !crate::build::NEVER.contains(&t.spec().name.as_str()));
+        }
         // Enkeon Build's connectors, for the agents that make apps there (`connections`).
         if crate::build::id_ok(&rec.id) && !outside {
             all_tools.extend(self.connection_tools().await);
@@ -484,16 +488,19 @@ impl Team {
         // begun by outside content only the twin (`tools::started_by_outside`).
         agent = agent.quarantine_reads(&["connector_actions"], crate::tools::started_by_outside(self, trigger));
         // Routine steps (reading after reading) on a cheaper model; it plans, changes and answers on its own.
+        let named_only = crate::build::host_model().is_some();
         let routine = match settings.routine_models.get(&rec.id).map(String::as_str) {
             Some("off") => None,
             Some(m) => Some(m.to_string()),
+            // A Build host uses only models it was told of: a guessed one may not exist there.
+            None if named_only => std::env::var("COOKIE_BUILD_FAST_MODEL").ok().filter(|m| !m.trim().is_empty()),
             None => crate::failover::cheaper(&rec.model),
         };
         if let Some(m) = routine.filter(|m| *m != rec.model && Agent::new(m).is_ok()) {
             agent = agent.routine_model(&m).map_err(|e| e.to_string())?;
         }
         // Where its steps keep failing, a stronger model takes the rest of the job (`failover::stronger`).
-        if let Some(up) = crate::failover::stronger(&rec.model).filter(|m| Agent::new(m).is_ok()) {
+        if let Some(up) = crate::failover::stronger(&rec.model).filter(|_| !named_only).filter(|m| Agent::new(m).is_ok()) {
             agent = agent.escalate_to(&up).map_err(|e| e.to_string())?;
         }
         if mode == Mode::Ask && !probation {
